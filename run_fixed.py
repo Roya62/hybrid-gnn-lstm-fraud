@@ -21,6 +21,7 @@ Examples (from the repository root):
   python run_fixed.py --dataset ibm --data /content/drive/MyDrive/reduced_dataset.parquet
   python run_fixed.py --dataset sparkov --data /content/data   # folder with fraudTrain.csv, fraudTest.csv
   python run_fixed.py --dataset ibm --data X --models baseline,seq --strategies intra_group --seeds 42
+  python run_fixed.py ... --resume       # after a crash: skip runs already finished
   python run_fixed.py ... --quick        # few epochs, 2 folds: checks the code runs, results meaningless
 """
 import argparse
@@ -149,6 +150,8 @@ def main():
     ap.add_argument("--no-card-uid", action="store_true", help="IBM: keep the original Card key")
     ap.add_argument("--no-gatv2conv", action="store_true", help="IBM: keep GATConv in the baseline")
     ap.add_argument("--quick", action="store_true", help="smoke test only")
+    ap.add_argument("--resume", action="store_true",
+                    help="skip model/strategy/seed runs already saved in outcomes_fixed (after a crash)")
     ap.add_argument("--downsample-ratio", type=int, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--downsample-nonfraud", type=int, default=None, help=argparse.SUPPRESS)
     args = ap.parse_args()
@@ -163,7 +166,18 @@ def main():
     seeds = [int(s) for s in args.seeds.split(",")]
 
     df = load_data(args.dataset, data_path, args)
-    rows, acct_rows = [], []
+    rows, acct_rows, done = [], [], set()
+    runs_csv = os.path.join(out_dir, "runs.csv")
+    if args.resume and os.path.exists(runs_csv):
+        prev = pd.read_csv(runs_csv)
+        for r in prev.to_dict("records"):
+            if os.path.exists(os.path.join(pred_dir, f"{r['model']}_{r['strategy']}_seed{int(r['seed'])}.npz")):
+                rows.append(r); done.add((r["model"], str(r["strategy"]), int(r["seed"])))
+        acct_csv = os.path.join(out_dir, "account_reference_baselines.csv")
+        if os.path.exists(acct_csv):
+            acct_rows = [r for r in pd.read_csv(acct_csv).to_dict("records")
+                         if ("account", str(r["strategy"]), int(r["seed"])) in done]
+        print(f"Resuming: {len(done)} run(s) already finished will be skipped: {sorted(done)}")
     for seed in seeds:
         for model in models:
             mod = get_module(args.dataset, model, args)
@@ -178,6 +192,9 @@ def main():
                 cfg = make_cfg(args.dataset, seed, args)
                 runs = [(s, lambda s=s: mod.run_pipeline(df, cfg, s)) for s in strategies]
             for strat, fn in runs:
+                if (model, strat, seed) in done:
+                    print(f"  skip (already done): {model} | {strat} | seed {seed}")
+                    continue
                 t0 = time.time()
                 res = fn()
                 y, p, thr = np.asarray(res["y_test"]), np.asarray(res["p_test_ens"]), float(res["thr_global"])
