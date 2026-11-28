@@ -1,5 +1,7 @@
 # Hybrid LSTM+GAT Fraud Detection
 
+> **Branch `fix/hybrid-corrections`:** code-review corrections and a multi-seed runner. See [FIXES.md](FIXES.md). `main` holds the reference results.
+
 Extends the fixed-architecture, variable-topology framework from
 *Isolating Graph Topology from Model Architecture in GNN-Based Fraud
 Detection* (Amiri & Jaf, University of Sunderland, 2026) by holding

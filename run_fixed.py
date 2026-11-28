@@ -1,0 +1,220 @@
+"""
+run_fixed.py — run the CORRECTED experiments with several seeds and report
+uncertainty and paired comparisons against the GAT baseline.
+
+The published / main-branch results are the reference and are not touched:
+everything here is written to outcomes_fixed/.
+
+Corrections applied (see the code review doc):
+  H1  parallel fusion: per-node attention (in lstm_gat_parallel_model.py)
+  H2  IBM LSTM sequences grouped by real card ID (User_Card)    [--no-card-uid to disable]
+  H3  IBM LSTM early stopping in every fold (in the model files)
+  10  IBM graphs use the real card ID for card / intra_group edges [--no-card-uid to disable]
+  3   IBM baseline built with GATv2Conv, like the hybrids         [--no-gatv2conv to disable]
+  4   IBM baseline/account early stopping in every fold
+  H6  account model reported next to an all-fraud and a logistic-regression baseline
+
+Examples (from the repository root):
+  python run_fixed.py --dataset ibm --data /content/drive/MyDrive/reduced_dataset.parquet
+  python run_fixed.py --dataset sparkov --data /content/data   # folder with fraudTrain.csv, fraudTest.csv
+  python run_fixed.py --dataset ibm --data X --models baseline,seq --strategies intra_group --seeds 42
+  python run_fixed.py ... --quick        # few epochs, 2 folds: checks the code runs, results meaningless
+"""
+import argparse
+import importlib
+import json
+import os
+import sys
+import time
+
+import numpy as np
+import pandas as pd
+
+REPO = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, REPO)
+from analysis.stats import bootstrap_ci, paired_bootstrap_diff, mcnemar, n_params  # noqa: E402
+
+ALL_MODELS = ["baseline", "seq", "par", "lstm_only", "account"]
+ALL_STRATEGIES = ["multi_relation", "hybrid", "intra_group"]
+ACCOUNT_STRATEGIES = ["similarity", "shared_merchant", "combined"]
+MODULES = {"baseline": "gatv2_model", "seq": "lstm_gat_sequential_model",
+           "par": "lstm_gat_parallel_model", "lstm_only": "lstm_only_model",
+           "account": "account_gat_homogeneous_model"}
+
+
+def setup_paths(dataset):
+    os.chdir(os.path.join(REPO, dataset))            # OUTCOME_DIR "../outcomes_fixed" -> repo root
+    sys.path.insert(0, os.path.join(REPO, "lstm_solo", dataset))
+    sys.path.insert(0, os.path.join(REPO, dataset))  # dataset folder first: its utils/config win
+
+
+def make_cfg(dataset, seed, args, account=False):
+    if dataset == "ibm":
+        fixes = importlib.import_module("fixes")
+        if account:
+            acc = importlib.import_module("account_gat_homogeneous_model")
+            cfg = type("AccountFixed", (acc.AccountFraudConfig,), {"OUTCOME_DIR": "../outcomes_fixed"})()
+        elif args.no_card_uid:
+            cfg = type("IBMOutFixed", (importlib.import_module("config").IBMFraudConfig,),
+                       {"OUTCOME_DIR": "../outcomes_fixed"})()
+        else:
+            cfg = fixes.IBMFraudConfigFixed()
+    else:
+        fixes = importlib.import_module("fixes")
+        if account:
+            acc = importlib.import_module("account_gat_homogeneous_model")
+            cfg = type("AccountFixed", (acc.CardAccountConfig,), {"OUTCOME_DIR": "../outcomes_fixed"})()
+        else:
+            cfg = fixes.CardFraudConfigFixed()
+    cfg.SEED = seed
+    if args.quick:
+        cfg.MAX_EPOCHS, cfg.N_SPLITS, cfg.EVAL_EVERY, cfg.PATIENCE_CHECKS = 10, 2, 5, 1
+    return cfg
+
+
+def load_data(dataset, path, args):
+    utils = importlib.import_module("utils")
+    if dataset == "ibm":
+        fixes = importlib.import_module("fixes")
+        cfg = importlib.import_module("config").IBMFraudConfig()
+        if args.downsample_ratio:
+            cfg.DOWNSAMPLE_RATIO = args.downsample_ratio
+        df = utils.load_and_preprocess(path, cfg)
+        return df if args.no_card_uid else fixes.add_card_uid(df)
+    cfg = importlib.import_module("config").CardFraudConfig()
+    if args.downsample_nonfraud is not None:
+        cfg.DOWNSAMPLE_NONFRAUD = args.downsample_nonfraud
+    return utils.load_and_preprocess(train_path=os.path.join(path, "fraudTrain.csv"),
+                                     test_path=os.path.join(path, "fraudTest.csv"), cfg=cfg)
+
+
+def get_module(dataset, model, args):
+    mod = importlib.import_module(MODULES[model])
+    if dataset == "ibm":
+        fixes = importlib.import_module("fixes")
+        if model == "baseline":
+            fixes.patch_gatv2_module(mod, use_gatv2conv=not args.no_gatv2conv, fix_early_stop=True)
+        if model == "account":
+            fixes.patch_account_module(mod, use_gatv2conv=not args.no_gatv2conv, fix_early_stop=True)
+    return mod
+
+
+def account_reference_baselines(res, cfg):
+    """All-fraud prediction and logistic regression on the same account features."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import average_precision_score, f1_score, roc_auc_score
+    from sklearn.preprocessing import StandardScaler
+    dev, test = res["df_dev"], res["df_test"]
+    y_dev, y_te = dev[cfg.TARGET_COL].to_numpy(), test[cfg.TARGET_COL].to_numpy()
+    feat = getattr(cfg, "DENSE_FEATURE_COLS", None) or getattr(cfg, "NUMERICAL_COLS", [])  # IBM / Sparkov names
+    cols = [c for c in feat if c in dev.columns]
+    sc = StandardScaler().fit(dev[cols].fillna(0))
+    lr = LogisticRegression(max_iter=2000, class_weight="balanced").fit(sc.transform(dev[cols].fillna(0)), y_dev)
+    p = lr.predict_proba(sc.transform(test[cols].fillna(0)))[:, 1]
+    two = len(np.unique(y_te)) == 2
+    return {"prevalence": float(y_te.mean()),
+            "all_fraud_f1": float(f1_score(y_te, np.ones_like(y_te))),
+            "logreg_auc": float(roc_auc_score(y_te, p)) if two else np.nan,
+            "logreg_ap": float(average_precision_score(y_te, p)) if two else np.nan,
+            "n_test_accounts": int(len(y_te))}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dataset", required=True, choices=["ibm", "sparkov"])
+    ap.add_argument("--data", required=True, help="IBM file path, or Sparkov folder")
+    ap.add_argument("--models", default=",".join(ALL_MODELS))
+    ap.add_argument("--strategies", default=",".join(ALL_STRATEGIES))
+    ap.add_argument("--seeds", default="42,43,44")
+    ap.add_argument("--n-boot", type=int, default=1000)
+    ap.add_argument("--no-card-uid", action="store_true", help="IBM: keep the original Card key")
+    ap.add_argument("--no-gatv2conv", action="store_true", help="IBM: keep GATConv in the baseline")
+    ap.add_argument("--quick", action="store_true", help="smoke test only")
+    ap.add_argument("--downsample-ratio", type=int, default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--downsample-nonfraud", type=int, default=None, help=argparse.SUPPRESS)
+    args = ap.parse_args()
+
+    data_path = os.path.abspath(args.data)
+    setup_paths(args.dataset)
+    out_dir = os.path.join(REPO, "outcomes_fixed", args.dataset)
+    pred_dir = os.path.join(out_dir, "predictions")
+    os.makedirs(pred_dir, exist_ok=True)
+    models = [m.strip() for m in args.models.split(",") if m.strip()]
+    strategies = [s.strip() for s in args.strategies.split(",") if s.strip()]
+    seeds = [int(s) for s in args.seeds.split(",")]
+
+    df = load_data(args.dataset, data_path, args)
+    rows, acct_rows = [], []
+    for seed in seeds:
+        for model in models:
+            mod = get_module(args.dataset, model, args)
+            if model == "account":
+                cfg = make_cfg(args.dataset, seed, args, account=True)
+                df_acc = mod.build_account_dataframe(df, cfg)
+                runs = [(s, lambda s=s: mod.run_pipeline(df_acc, cfg, s)) for s in ACCOUNT_STRATEGIES]
+            elif model == "lstm_only":
+                cfg = make_cfg(args.dataset, seed, args)
+                runs = [("none", lambda: mod.run_pipeline(df, cfg))]
+            else:
+                cfg = make_cfg(args.dataset, seed, args)
+                runs = [(s, lambda s=s: mod.run_pipeline(df, cfg, s)) for s in strategies]
+            for strat, fn in runs:
+                t0 = time.time()
+                res = fn()
+                y, p, thr = np.asarray(res["y_test"]), np.asarray(res["p_test_ens"]), float(res["thr_global"])
+                net = res["all_out"][0]["model"]
+                lstm_w = getattr(getattr(net, "fusion", None), "last_lstm_weight", None)
+                np.savez_compressed(os.path.join(pred_dir, f"{model}_{strat}_seed{seed}.npz"),
+                                    y=y, p=p, thr=thr, test_index=res["df_test"].index.to_numpy())
+                ci = bootstrap_ci(y, p, thr, n_boot=args.n_boot, seed=seed)
+                row = {"dataset": args.dataset, "model": model, "strategy": strat, "seed": seed,
+                       "n_test": len(y), "n_test_fraud": int(y.sum()), "threshold": thr,
+                       "n_params": n_params(net), "minutes": round((time.time() - t0) / 60, 1),
+                       "fusion_lstm_weight": lstm_w}
+                for k, (v, lo, hi) in ci.items():
+                    row[k], row[f"{k}_lo"], row[f"{k}_hi"] = v, lo, hi
+                rows.append(row)
+                if model == "account":
+                    acct_rows.append({"seed": seed, "strategy": strat, **account_reference_baselines(res, cfg)})
+                pd.DataFrame(rows).to_csv(os.path.join(out_dir, "runs.csv"), index=False)
+
+    runs = pd.DataFrame(rows)
+    metrics = ["f1", "prec", "rec", "fnr", "auc", "ap"]
+    summary = runs.groupby(["model", "strategy"])[metrics + ["n_params"]].agg(["mean", "std", "count"])
+    summary.columns = ["_".join(c) for c in summary.columns]
+    summary.reset_index().to_csv(os.path.join(out_dir, "summary_mean_sd.csv"), index=False)
+    if acct_rows:
+        pd.DataFrame(acct_rows).to_csv(os.path.join(out_dir, "account_reference_baselines.csv"), index=False)
+
+    # paired comparisons: every non-baseline transaction-level model vs baseline, same seed & strategy
+    comps = []
+    for seed in seeds:
+        for model in [m for m in models if m not in ("baseline", "account")]:
+            for strat in (["none"] if model == "lstm_only" else strategies):
+                base_strats = strategies if model == "lstm_only" else [strat]
+                for bs in base_strats:
+                    fa = os.path.join(pred_dir, f"baseline_{bs}_seed{seed}.npz")
+                    fb = os.path.join(pred_dir, f"{model}_{strat}_seed{seed}.npz")
+                    if not (os.path.exists(fa) and os.path.exists(fb)):
+                        continue
+                    a, b = np.load(fa), np.load(fb)
+                    assert np.array_equal(a["test_index"], b["test_index"]), "test sets differ"
+                    d = paired_bootstrap_diff(a["y"], a["p"], float(a["thr"]), b["p"], float(b["thr"]),
+                                              n_boot=args.n_boot, seed=seed)
+                    mc = mcnemar(a["y"], (a["p"] >= a["thr"]).astype(int), (b["p"] >= b["thr"]).astype(int))
+                    row = {"seed": seed, "model": model, "strategy": strat, "baseline_strategy": bs, **mc}
+                    for k, (v, lo, hi) in d.items():
+                        row[f"delta_{k}"], row[f"delta_{k}_lo"], row[f"delta_{k}_hi"] = v, lo, hi
+                    comps.append(row)
+    if comps:
+        pd.DataFrame(comps).to_csv(os.path.join(out_dir, "paired_vs_baseline.csv"), index=False)
+    json.dump({"args": vars(args), "corrections": {
+        "card_uid": args.dataset == "ibm" and not args.no_card_uid,
+        "gatv2conv_baseline": args.dataset == "ibm" and not args.no_gatv2conv,
+        "early_stop_fixed": True, "fusion_fixed": True}},
+        open(os.path.join(out_dir, "run_settings.json"), "w"), indent=2)
+    print(f"\nSaved to {out_dir}")
+
+
+if __name__ == "__main__":
+    main()
