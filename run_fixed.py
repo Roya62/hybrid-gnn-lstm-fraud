@@ -14,6 +14,9 @@ Corrections applied (see the code review doc):
   4   IBM baseline/account early stopping in every fold
   H6  account model reported next to an all-fraud and a logistic-regression baseline
 
+Burst-detection test: after a run, `python analysis/burst_stratification.py --dataset ibm`
+splits fraud recall into first-fraud-on-card vs later-in-burst (see that file).
+
 Examples (from the repository root):
   python run_fixed.py --dataset ibm --data /content/drive/MyDrive/reduced_dataset.parquet
   python run_fixed.py --dataset sparkov --data /content/data   # folder with fraudTrain.csv, fraudTest.csv
@@ -119,6 +122,21 @@ def account_reference_baselines(res, cfg):
             "n_test_accounts": int(len(y_te))}
 
 
+def save_test_meta(dataset, df_test, cfg, out_dir, seed):
+    """Card ID, time and label of each test transaction (for burst_stratification.py).
+    Always uses the REAL card ID, whatever key the model was trained with."""
+    f = os.path.join(out_dir, f"test_meta_seed{seed}.csv.gz")
+    if os.path.exists(f):
+        return
+    if dataset == "ibm":
+        card = df_test["User"].astype(str) + "_" + df_test["Card"].astype(str)
+        t = pd.to_datetime(df_test["transaction_dt"]).astype("int64") // 10**9
+    else:
+        card, t = df_test["cc_num"].astype(str), df_test["unix_time"].astype("int64")
+    pd.DataFrame({"idx": df_test.index.to_numpy(), "card": card.to_numpy(), "t": t.to_numpy(),
+                  "y": df_test[cfg.TARGET_COL].to_numpy().astype(int)}).to_csv(f, index=False)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", required=True, choices=["ibm", "sparkov"])
@@ -174,6 +192,8 @@ def main():
                 for k, (v, lo, hi) in ci.items():
                     row[k], row[f"{k}_lo"], row[f"{k}_hi"] = v, lo, hi
                 rows.append(row)
+                if model != "account":
+                    save_test_meta(args.dataset, res["df_test"], cfg, out_dir, seed)
                 if model == "account":
                     acct_rows.append({"seed": seed, "strategy": strat, **account_reference_baselines(res, cfg)})
                 pd.DataFrame(rows).to_csv(os.path.join(out_dir, "runs.csv"), index=False)

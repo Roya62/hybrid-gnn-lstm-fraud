@@ -73,6 +73,37 @@ Colab:
 Rough cost: the full IBM grid is 5 models, 3 strategies and 3 seeds (about 33
 pipelines, each with 5 folds). Start with one seed, or `--models baseline,seq,par`.
 
+## Burst-detection test (paper Section 5 limitation)
+
+`analysis/burst_stratification.py` splits fraudulent test transactions by
+their position on the card (real card ID; time order):
+
+| Group | Definition |
+|---|---|
+| `first_fraud_on_card` | no earlier fraud on the same card |
+| `in_burst` | an earlier fraud on the same card within `--window-hours` (default 72) |
+| `repeat_after_gap` | an earlier fraud on the same card, longer ago |
+
+It reports recall, Wilson 95% CI and mean probability per group and model, plus
+paired differences (Sequential minus each other model). Those use a **cluster
+bootstrap over cards**, since frauds in one burst are not independent, and an
+exact McNemar test per group. It also reports the false-positive rate on
+legitimate transactions shortly after a fraud. Labels are used only after
+prediction.
+
+The hypothesis is supported if the Sequential model's advantage sits mainly in
+`in_burst` and is small for `first_fraud_on_card`. Run it on corrected models
+only: before H1 the parallel model's LSTM was effectively unused, so the old
+Sequential-versus-Parallel gap was LSTM versus no LSTM. The `first_fraud_on_card`
+group is small (roughly one per fraudulent card in the test set), so expect
+wide intervals there. Try at least two windows, for example 24 h and 72 h.
+
+```bash
+python run_fixed.py --dataset ibm --data X --models baseline,seq,par,lstm_only --seeds 42,43,44
+python analysis/burst_stratification.py --dataset ibm --window-hours 72
+python analysis/burst_stratification.py --dataset ibm --window-hours 24
+```
+
 ## Outputs (`outcomes_fixed/<dataset>/`)
 
 | File | Contents |
@@ -83,5 +114,7 @@ pipelines, each with 5 folds). Start with one seed, or `--models baseline,seq,pa
 | `account_reference_baselines.csv` | Account prevalence, all-fraud F1, logistic-regression ROC-AUC / PR-AUC |
 | `predictions/*.npz` | Per-transaction test probabilities, threshold and test index, for later analyses |
 | `run_settings.json` | Which corrections were active |
+| `test_meta_seed*.csv.gz` | Real card ID, time and label per test transaction (for the burst test) |
+| `burst_groups.csv`, `burst_paired.csv` | Burst-test results (written by `analysis/burst_stratification.py`) |
 
 The usual diagnostic plots from `save_results_plots` also go to `outcomes_fixed/`.
