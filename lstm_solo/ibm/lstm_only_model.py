@@ -61,9 +61,13 @@ def _build_seq_indices(df_raw, cfg):
     """Chunks oversized per-cardholder groups into windows instead of
     truncating, so every node gets a genuine LSTM pass. See
     lstm_gat_sequential_model.py for the full rationale."""
+    # FIX (code review H2): IBM `Card` is a per-user index, so grouping by it
+    # mixed many users into one 'card' sequence. Configs may set SEQ_GROUP_KEY
+    # (IBMFraudConfigFixed uses 'card_uid' = User_Card); without it the
+    # original behaviour (INTRA_GROUP_KEY) is kept for reproducibility.
     sort_key = _make_sort_key(df_raw, cfg.SORT_KEY_COLS)
     groups = []
-    for _, idx in df_raw.groupby(cfg.INTRA_GROUP_KEY).groups.items():
+    for _, idx in df_raw.groupby(getattr(cfg, "SEQ_GROUP_KEY", cfg.INTRA_GROUP_KEY)).groups.items():
         idx = list(idx)
         if len(idx) == 0:
             continue
@@ -190,6 +194,10 @@ def train_loop_lstm(model, x_d_tr, x_h_tr, x_l_tr, y_tr_t, groups_tr,
     # lstm_gat_sequential_model.py for why an uncapped weight can collapse
     # a slower-converging recurrent model under severe class imbalance.
     pos_weight = torch.tensor([min(neg/pos, 20.0)], dtype=torch.float32, device=device)
+    # NOTE (code review H4): after the original downsampling, neg/pos is about
+    # 10 (IBM, 1:10) or 4.4 (Sparkov, 18.4% fraud), so this cap of 20 never
+    # changes pos_weight. It cannot be what fixed the earlier intra_group
+    # collapse; any comment or paper text saying so should be corrected.
     crit = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     opt  = optim.AdamW(model.parameters(), lr=cfg.LR, weight_decay=cfg.WEIGHT_DECAY)
     sch  = optim.lr_scheduler.CosineAnnealingWarmRestarts(opt, T_0=20, T_mult=2, eta_min=1e-5)
@@ -213,7 +221,8 @@ def train_loop_lstm(model, x_d_tr, x_h_tr, x_l_tr, y_tr_t, groups_tr,
             if ap > best_ap+1e-6: best_ap, best_state, no_improve = ap, copy.deepcopy(model.state_dict()), 0
             else: no_improve += 1
             if no_improve >= cfg.PATIENCE_CHECKS:
-                if verbose: print(f"  Early stop at epoch {ep}"); break
+                if verbose: print(f"  Early stop at epoch {ep}")
+                break  # FIX (code review H3): previously only broke when verbose=True (fold 1)
     if best_state is not None: model.load_state_dict(best_state)
     return model
 

@@ -133,6 +133,10 @@ def train_loop_lstm(model, cat_tr_d, num_tr_t, y_tr_t, groups_tr,
     pos = max(1, int(y_tr_t.sum().item()))
     neg = max(1, int(len(y_tr_t) - pos))
     pos_weight = torch.tensor([min(neg / pos, 20.0)], dtype=torch.float, device=y_tr_t.device)
+    # NOTE (code review H4): after the original downsampling, neg/pos is about
+    # 10 (IBM, 1:10) or 4.4 (Sparkov, 18.4% fraud), so this cap of 20 never
+    # changes pos_weight. It cannot be what fixed the earlier intra_group
+    # collapse; any comment or paper text saying so should be corrected.
     crit = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     opt  = optim.AdamW(model.parameters(), lr=cfg.LR, weight_decay=cfg.WEIGHT_DECAY)
     sch  = optim.lr_scheduler.CosineAnnealingWarmRestarts(opt, T_0=20, T_mult=2, eta_min=1e-5)

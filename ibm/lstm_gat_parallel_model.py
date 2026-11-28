@@ -54,9 +54,13 @@ def _build_seq_indices(df_raw, cfg):
     """Chunks oversized groups instead of truncating -- see
     lstm_gat_sequential_model.py's _build_seq_indices for why truncation
     was a real bug (silently zero-vector nodes past the size cap)."""
+    # FIX (code review H2): IBM `Card` is a per-user index, so grouping by it
+    # mixed many users into one 'card' sequence. Configs may set SEQ_GROUP_KEY
+    # (IBMFraudConfigFixed uses 'card_uid' = User_Card); without it the
+    # original behaviour (INTRA_GROUP_KEY) is kept for reproducibility.
     sort_key = _make_sort_key(df_raw, cfg.SORT_KEY_COLS)
     groups = []
-    for _, idx in df_raw.groupby(cfg.INTRA_GROUP_KEY).groups.items():
+    for _, idx in df_raw.groupby(getattr(cfg, "SEQ_GROUP_KEY", cfg.INTRA_GROUP_KEY)).groups.items():
         idx = list(idx)
         if len(idx) == 0:
             continue
@@ -89,29 +93,47 @@ def _run_lstm_over_groups(lstm, x, groups, device):
 
 
 class CrossAttentionFusion(nn.Module):
-    """GAT features query LSTM features; weighted LSTM value added residually to GAT."""
+    """Per-node cross-attention over two sources: the node's GAT feature and
+    its LSTM feature.
+
+    FIX (code review H1): the previous version applied
+    `softmax(..., dim=0)` to one score per node, i.e. it normalised ACROSS ALL
+    N NODES IN THE GRAPH. Each node's weight was ~1/N (about 1e-5 at IBM graph
+    sizes), so the LSTM term was effectively switched off, and a node's output
+    depended on which other nodes were in the graph (train and test graphs
+    differ in size). Here the softmax runs over the 2 sources WITHIN each node
+    (dim=1), so nodes are scored independently of each other.
+
+    Initialisation: both value projections start at zero, so at step 0
+    `fused == gat_features` (training starts as plain GATv2). Unlike before,
+    the attention weights are ~0.5 per source, so gradients reach the value
+    projections and the model can learn to use the LSTM signal.
+    `self.last_lstm_weight` keeps the mean attention on the LSTM source from
+    the latest forward pass, so its use can be reported after training.
+    """
 
     def __init__(self, lstm_dim, gat_dim):
         super().__init__()
-        self.query = nn.Linear(gat_dim, gat_dim)
-        self.key   = nn.Linear(lstm_dim, gat_dim)
-        self.value = nn.Linear(lstm_dim, gat_dim)
-        # Zero-init the value projection: at step 0, V ≈ 0, so
-        # `fused = gat_features + attn * V ≈ gat_features` -- training
-        # starts mathematically identical to plain GATv2 and the model can
-        # only improve on that baseline by actively learning to pull in
-        # LSTM signal, rather than starting with random fusion noise
-        # injected into an otherwise-good GAT signal from epoch 1.
-        nn.init.zeros_(self.value.weight)
-        nn.init.zeros_(self.value.bias)
+        self.query   = nn.Linear(gat_dim, gat_dim)
+        self.key_gat = nn.Linear(gat_dim, gat_dim)
+        self.key_lstm = nn.Linear(lstm_dim, gat_dim)
+        self.val_gat = nn.Linear(gat_dim, gat_dim)
+        self.val_lstm = nn.Linear(lstm_dim, gat_dim)
+        for lin in (self.val_gat, self.val_lstm):
+            nn.init.zeros_(lin.weight)
+            nn.init.zeros_(lin.bias)
         self.scale = gat_dim ** 0.5
+        self.last_lstm_weight = None
 
     def forward(self, lstm_features, gat_features):
-        Q = self.query(gat_features)
-        K = self.key(lstm_features)
-        V = self.value(lstm_features)
-        attn = torch.softmax(torch.sum(Q * K, dim=1, keepdim=True) / self.scale, dim=0)
-        return gat_features + attn * V
+        q = self.query(gat_features)                                    # [N, D]
+        k = torch.stack([self.key_gat(gat_features),
+                         self.key_lstm(lstm_features)], dim=1)          # [N, 2, D]
+        v = torch.stack([self.val_gat(gat_features),
+                         self.val_lstm(lstm_features)], dim=1)          # [N, 2, D]
+        attn = torch.softmax((k * q.unsqueeze(1)).sum(-1) / self.scale, dim=1)  # [N, 2], per node
+        self.last_lstm_weight = float(attn[:, 1].mean().detach())
+        return gat_features + (attn.unsqueeze(-1) * v).sum(dim=1)
 
 
 # ============================================================================
@@ -210,6 +232,10 @@ def train_loop_lstm(model, x_d_tr, x_h_tr, x_l_tr, y_tr_t, edge_tr, groups_tr,
                     cfg, device, verbose=False):
     pos = max(1, int(y_tr_t.sum().item())); neg = max(1, int(len(y_tr_t)-pos))
     pos_weight = torch.tensor([min(neg/pos, 20.0)], dtype=torch.float32, device=device)
+    # NOTE (code review H4): after the original downsampling, neg/pos is about
+    # 10 (IBM, 1:10) or 4.4 (Sparkov, 18.4% fraud), so this cap of 20 never
+    # changes pos_weight. It cannot be what fixed the earlier intra_group
+    # collapse; any comment or paper text saying so should be corrected.
     crit = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     opt  = optim.AdamW(model.parameters(), lr=cfg.LR, weight_decay=cfg.WEIGHT_DECAY)
     sch  = optim.lr_scheduler.CosineAnnealingWarmRestarts(opt, T_0=20, T_mult=2, eta_min=1e-5)
@@ -233,7 +259,8 @@ def train_loop_lstm(model, x_d_tr, x_h_tr, x_l_tr, y_tr_t, edge_tr, groups_tr,
             if ap > best_ap+1e-6: best_ap, best_state, no_improve = ap, copy.deepcopy(model.state_dict()), 0
             else: no_improve += 1
             if no_improve >= cfg.PATIENCE_CHECKS:
-                if verbose: print(f"  Early stop at epoch {ep}"); break
+                if verbose: print(f"  Early stop at epoch {ep}")
+                break  # FIX (code review H3): previously only broke when verbose=True (fold 1)
     if best_state is not None: model.load_state_dict(best_state)
     return model
 
