@@ -115,3 +115,99 @@ def patch_account_module(account_module, use_gatv2conv=True, fix_early_stop=True
         account_module.train_loop = train_loop_fixed
     account_module.MODEL_ARCH = "account_gatv2conv" if use_gatv2conv else "account_gatconv"
     return account_module
+
+
+def load_and_preprocess_lowmem(path, cfg=None):
+    """Memory-light equivalent of utils.load_and_preprocess.
+
+    The original function parses text, dates and times for all 24.4M rows
+    BEFORE down-sampling, which can exhaust Colab RAM. Every one of those
+    steps is row-wise, so the result depends only on WHICH rows are kept and
+    in WHAT order. This function:
+      1. reads the file as an Arrow table (compact) and normalises the label
+         column exactly as the original does;
+      2. reproduces the original sampling calls exactly: the same
+         `.sample(n=..., random_state=SEED)` on the non-fraud rows (in file
+         order) and the same `.sample(frac=1, random_state=SEED)` shuffle of
+         the concatenated fraud + non-fraud rows. pandas' sample depends only
+         on the number of rows and the random state, so the selected rows and
+         their order are identical;
+      3. writes those rows to a temporary parquet file and runs the ORIGINAL
+         utils.load_and_preprocess on it with down-sampling switched off.
+    The output equals the original function's output (checked on synthetic
+    data with pandas.testing.assert_frame_equal).
+    """
+    import os, tempfile
+    import pandas as pd
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from utils import load_and_preprocess
+
+    import pyarrow.compute as pc
+    cfg = cfg or IBMFraudConfig()
+    is_parquet = str(path).lower().endswith((".parquet", ".pq"))
+    if is_parquet:
+        pf = pq.ParquetFile(path)
+        names = pf.schema_arrow.names
+        label_name = next(n for n in names if n.strip() == cfg.TARGET_COL)
+        lab_col = pq.read_table(path, columns=[label_name]).column(0)   # label only
+    else:
+        csv_df = pd.read_csv(path)
+        names = list(csv_df.columns)
+        label_name = next(n for n in names if n.strip() == cfg.TARGET_COL)
+        lab_col = pa.chunked_array([pa.array(csv_df[label_name].astype(str))])
+    n_all = len(lab_col)
+    print(f"Loaded: {n_all:,} transactions (low-memory loader)")
+
+    # same normalisation as the original: astype(str).str.strip().str.lower() + mapping
+    if pa.types.is_floating(lab_col.type) or pa.types.is_integer(lab_col.type) or pa.types.is_boolean(lab_col.type):
+        lab_str = pa.array(pd.Series(lab_col.to_numpy()).astype(str))
+    else:
+        lab_str = pc.cast(lab_col, pa.string())
+    lab_str = pc.utf8_lower(pc.utf8_trim_whitespace(lab_str))
+    pos_mask = pc.is_in(lab_str, value_set=pa.array(["yes", "1", "true"])).to_numpy(zero_copy_only=False)
+    neg_mask = pc.is_in(lab_str, value_set=pa.array(["no", "0", "false"])).to_numpy(zero_copy_only=False)
+    if not (pos_mask | neg_mask).all():
+        bad_vals = pd.Series(lab_str.to_pandas())[~(pos_mask | neg_mask)].unique().tolist()
+        raise ValueError(f"Unsupported label values: {bad_vals}")
+    del lab_col, lab_str
+
+    if cfg.DOWNSAMPLE and int((~pos_mask).sum()) > int(pos_mask.sum()) * cfg.DOWNSAMPLE_RATIO:
+        fraud_pos = np.flatnonzero(pos_mask)
+        non_pos = np.flatnonzero(neg_mask)
+        n_target = len(fraud_pos) * cfg.DOWNSAMPLE_RATIO
+        non_sel = pd.Series(non_pos).sample(n=n_target, random_state=cfg.SEED).to_numpy()
+        combined = pd.Series(np.concatenate([fraud_pos, non_sel]))
+        order = combined.sample(frac=1, random_state=cfg.SEED).to_numpy()
+        print(f"Downsampled: {len(fraud_pos):,} fraud + {n_target:,} non-fraud")
+    else:
+        order = np.arange(n_all)
+    del pos_mask, neg_mask
+
+    # read only the selected rows, chunk by chunk, then put them in `order`
+    wanted = np.sort(order)
+    if is_parquet:
+        parts, offset = [], 0
+        for batch in pf.iter_batches(batch_size=1_000_000):
+            lo, hi = np.searchsorted(wanted, [offset, offset + batch.num_rows])
+            if hi > lo:
+                parts.append(batch.take(pa.array(wanted[lo:hi] - offset)))
+            offset += batch.num_rows
+        table = pa.Table.from_batches(parts, schema=pf.schema_arrow)
+    else:
+        table = pa.Table.from_pandas(csv_df.iloc[wanted], preserve_index=False)
+        del csv_df
+    table = table.rename_columns([c.strip() for c in table.column_names])
+    # row i of `table` is original row wanted[i]; reorder to `order`
+    table = table.take(pa.array(np.searchsorted(wanted, order)))
+    small = table
+    del table
+    tmp = tempfile.NamedTemporaryFile(suffix=".parquet", delete=False).name
+    pq.write_table(small, tmp)
+    del small
+    cfg_nd = copy.copy(cfg)
+    cfg_nd.DOWNSAMPLE = False
+    try:
+        return load_and_preprocess(tmp, cfg_nd)
+    finally:
+        os.remove(tmp)

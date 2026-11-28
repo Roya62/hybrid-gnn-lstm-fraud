@@ -30,6 +30,18 @@ LSTM sequence from 115 to 1. The fixed parallel model put a mean attention weigh
 of about 0.72–0.82 on its LSTM source, against about 1e-5 before. These are code
 checks on synthetic data, not results.
 
+## Low-memory IBM loading
+
+`run_fixed.py` loads IBM with `fixes.load_and_preprocess_lowmem`. The original
+`utils.load_and_preprocess` parses text, dates and times for all 24.4M rows
+before down-sampling, which can exceed standard Colab RAM (the run stops with
+`^C` right after `Loaded: 24,386,834 transactions`). The low-memory loader reads
+only the label column, reproduces the original sampling calls exactly, reads
+just the sampled rows, then runs the original function on them with
+down-sampling switched off. Its output is identical to the original
+(`assert_frame_equal`, exact, on parquet and CSV, two seeds). Peak data memory
+is roughly that of one parquet row group plus the label column.
+
 ## Not changed on this branch (needs a design decision first)
 
 - **H5: sequences built after downsampling.** A proper fix builds each card's

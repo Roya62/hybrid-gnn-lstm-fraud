@@ -82,7 +82,8 @@ def load_data(dataset, path, args):
         cfg = importlib.import_module("config").IBMFraudConfig()
         if args.downsample_ratio:
             cfg.DOWNSAMPLE_RATIO = args.downsample_ratio
-        df = utils.load_and_preprocess(path, cfg)
+        # identical output to utils.load_and_preprocess, but samples before parsing (low RAM)
+        df = fixes.load_and_preprocess_lowmem(path, cfg)
         return df if args.no_card_uid else fixes.add_card_uid(df)
     cfg = importlib.import_module("config").CardFraudConfig()
     if args.downsample_nonfraud is not None:
