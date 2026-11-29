@@ -73,6 +73,7 @@ def make_cfg(dataset, seed, args, account=False):
     cfg.SEED = seed
     if args.quick:
         cfg.MAX_EPOCHS, cfg.N_SPLITS, cfg.EVAL_EVERY, cfg.PATIENCE_CHECKS = 10, 2, 5, 1
+        cfg.OUTCOME_DIR = "../outcomes_fixed_quick"   # plots too: never mix with real runs
     return cfg
 
 
@@ -158,7 +159,8 @@ def main():
 
     data_path = os.path.abspath(args.data)
     setup_paths(args.dataset)
-    out_dir = os.path.join(REPO, "outcomes_fixed", args.dataset)
+    # quick smoke tests go to a separate folder so they can never mix with real results
+    out_dir = os.path.join(REPO, "outcomes_fixed_quick" if args.quick else "outcomes_fixed", args.dataset)
     pred_dir = os.path.join(out_dir, "predictions")
     os.makedirs(pred_dir, exist_ok=True)
     models = [m.strip() for m in args.models.split(",") if m.strip()]
