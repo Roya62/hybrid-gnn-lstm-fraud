@@ -99,7 +99,7 @@ def main():
     ap.add_argument("--n-boot", type=int, default=2000)
     args = ap.parse_args()
 
-    out_dir = os.path.join(REPO, "outcomes_fixed", args.dataset)
+    out_dir = os.path.join(REPO, "outcomes_fixed", args.dataset)   # real runs only (quick runs live in outcomes_fixed_quick)
     pred_dir = os.path.join(out_dir, "predictions")
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     group_rows, paired_rows = [], []
