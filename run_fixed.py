@@ -23,6 +23,13 @@ Examples (from the repository root):
   python run_fixed.py --dataset ibm --data X --models baseline,seq --strategies intra_group --seeds 42
   python run_fixed.py ... --resume       # after a crash: skip runs already finished
   python run_fixed.py ... --quick        # few epochs, 2 folds: checks the code runs, results meaningless
+
+Reviewer-revision extras (results go to a SEPARATE folder; outcomes_fixed is never touched):
+  --ablation shuffled_history|concat_fusion|mlp_encoder   (see ablations.py)
+        default output folder: outcomes_ablation/<ablation>/<dataset>
+  --outdir NAME          output root folder instead of outcomes_fixed (e.g. outcomes_cost)
+  --graph-stats          also save graph_stats.csv (nodes, edges, mean degree of every graph built)
+  Every run also records training minutes, test-inference seconds and peak GPU memory.
 """
 import argparse
 import importlib
@@ -37,6 +44,7 @@ import pandas as pd
 REPO = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO)
 from analysis.stats import bootstrap_ci, paired_bootstrap_diff, mcnemar, n_params  # noqa: E402
+import ablations  # noqa: E402
 
 ALL_MODELS = ["baseline", "seq", "par", "lstm_only", "account"]
 ALL_STRATEGIES = ["multi_relation", "hybrid", "intra_group"]
@@ -153,6 +161,9 @@ def main():
     ap.add_argument("--quick", action="store_true", help="smoke test only")
     ap.add_argument("--resume", action="store_true",
                     help="skip model/strategy/seed runs already saved in outcomes_fixed (after a crash)")
+    ap.add_argument("--ablation", default="none", choices=list(ablations.ABLATIONS))
+    ap.add_argument("--outdir", default=None, help="output root folder (default outcomes_fixed)")
+    ap.add_argument("--graph-stats", action="store_true", help="save graph_stats.csv")
     ap.add_argument("--downsample-ratio", type=int, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--downsample-nonfraud", type=int, default=None, help=argparse.SUPPRESS)
     args = ap.parse_args()
@@ -160,7 +171,17 @@ def main():
     data_path = os.path.abspath(args.data)
     setup_paths(args.dataset)
     # quick smoke tests go to a separate folder so they can never mix with real results
-    out_dir = os.path.join(REPO, "outcomes_fixed_quick" if args.quick else "outcomes_fixed", args.dataset)
+    if args.quick:
+        out_root = "outcomes_fixed_quick"
+    elif args.outdir:
+        out_root = args.outdir
+    elif args.ablation != "none":
+        out_root = os.path.join("outcomes_ablation", args.ablation)
+    else:
+        out_root = "outcomes_fixed"
+    if (args.no_card_uid or args.no_gatv2conv or args.ablation != "none") and out_root == "outcomes_fixed":
+        raise SystemExit("variant runs must not write into outcomes_fixed: pass --outdir")
+    out_dir = os.path.join(REPO, out_root, args.dataset)
     pred_dir = os.path.join(out_dir, "predictions")
     os.makedirs(pred_dir, exist_ok=True)
     models = [m.strip() for m in args.models.split(",") if m.strip()]
@@ -183,9 +204,20 @@ def main():
     if args.resume:
         done = {key(r) for r in rows}
         print(f"Resuming: {len(done)} run(s) already finished will be skipped: {sorted(done)}")
+    import torch
+    utils_mod = importlib.import_module("utils")
+    meter = ablations.Meter()
+    graph_rows = []
+    gs_csv = os.path.join(out_dir, "graph_stats.csv")
+    if args.graph_stats and os.path.exists(gs_csv):
+        graph_rows = pd.read_csv(gs_csv).to_dict("records")
     for seed in seeds:
         for model in models:
             mod = get_module(args.dataset, model, args)
+            ablations.apply_ablation(mod, model, args.ablation, seed=seed)
+            meter.wrap_inference(mod)
+            if args.graph_stats:
+                meter.wrap_graphs(mod, utils_mod)
             if model == "account":
                 cfg = make_cfg(args.dataset, seed, args, account=True)
                 df_acc = mod.build_account_dataframe(df, cfg)
@@ -196,12 +228,19 @@ def main():
             else:
                 cfg = make_cfg(args.dataset, seed, args)
                 runs = [(s, lambda s=s: mod.run_pipeline(df, cfg, s)) for s in strategies]
+            if out_root != "outcomes_fixed" and not args.quick:
+                cfg.OUTCOME_DIR = os.path.join(REPO, out_root)   # plots go with this run's results
             for strat, fn in runs:
                 if (model, strat, seed) in done:
                     print(f"  skip (already done): {model} | {strat} | seed {seed}")
                     continue
+                meter.infer_seconds, meter.graphs = 0.0, []
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize(); torch.cuda.reset_peak_memory_stats()
                 t0 = time.time()
                 res = fn()
+                total_s = time.time() - t0
+                peak_mb = torch.cuda.max_memory_allocated() / 2**20 if torch.cuda.is_available() else float("nan")
                 y, p, thr = np.asarray(res["y_test"]), np.asarray(res["p_test_ens"]), float(res["thr_global"])
                 net = res["all_out"][0]["model"]
                 lstm_w = getattr(getattr(net, "fusion", None), "last_lstm_weight", None)
@@ -210,8 +249,18 @@ def main():
                 ci = bootstrap_ci(y, p, thr, n_boot=args.n_boot, seed=seed)
                 row = {"dataset": args.dataset, "model": model, "strategy": strat, "seed": seed,
                        "n_test": len(y), "n_test_fraud": int(y.sum()), "threshold": thr,
-                       "n_params": n_params(net), "minutes": round((time.time() - t0) / 60, 1),
-                       "fusion_lstm_weight": lstm_w}
+                       "n_params": n_params(net), "minutes": round(total_s / 60, 1),
+                       "train_minutes": round((total_s - meter.infer_seconds) / 60, 2),
+                       "infer_seconds": round(meter.infer_seconds, 2), "peak_gpu_mb": round(peak_mb, 1),
+                       "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+                       "ablation": args.ablation, "fusion_lstm_weight": lstm_w}
+                if args.graph_stats:
+                    n_te = len(res["df_test"])
+                    graph_rows = [g for g in graph_rows if (g["model"], str(g["strategy"]), int(g["seed"])) != (model, strat, seed)]
+                    for i, g in enumerate(meter.graphs):
+                        graph_rows.append({"model": model, "seed": seed, "call": i,
+                                           "graph": "test" if g["n_nodes"] == n_te else "train/val", **g})
+                    pd.DataFrame(graph_rows).to_csv(gs_csv, index=False)
                 for k, (v, lo, hi) in ci.items():
                     row[k], row[f"{k}_lo"], row[f"{k}_hi"] = v, lo, hi
                 rows = [r for r in rows if key(r) != (model, strat, seed)] + [row]
@@ -255,7 +304,7 @@ def main():
                     comps.append(row)
     if comps:
         pd.DataFrame(comps).to_csv(os.path.join(out_dir, "paired_vs_baseline.csv"), index=False)
-    json.dump({"args": vars(args), "corrections": {
+    json.dump({"args": vars(args), "output_root": out_root, "corrections": {
         "card_uid": args.dataset == "ibm" and not args.no_card_uid,
         "gatv2conv_baseline": args.dataset == "ibm" and not args.no_gatv2conv,
         "early_stop_fixed": True, "fusion_fixed": True}},

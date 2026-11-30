@@ -130,3 +130,20 @@ python analysis/burst_stratification.py --dataset ibm --window-hours 24
 | `burst_groups_<W>h.csv`, `burst_paired_<W>h.csv`, `burst_equal_recall_<W>h.csv` | Burst-test results (written by `analysis/burst_stratification.py`) |
 
 The usual diagnostic plots from `save_results_plots` also go to `outcomes_fixed/`.
+
+## Reviewer revision (30 Nov 2026)
+
+New, all writing to separate folders (`outcomes_fixed` is never modified; `run_fixed.py`
+refuses to write a variant run there):
+
+- `ablations.py` + `run_fixed.py --ablation`: `shuffled_history` (per-target histories of
+  earlier transactions in random order, target last, no future access; with no shuffling it
+  reproduces the main runs' causal LSTM exactly, see `test_ablations.py`), `concat_fusion`
+  (Parallel: concatenation + linear layer instead of cross-attention), `mlp_encoder`
+  (Sequential: per-node MLP instead of the LSTM).
+- `run_fixed.py` records training minutes, test-inference seconds and peak GPU memory for
+  every run; `--graph-stats` saves nodes/edges/mean degree of every graph; `--outdir`.
+- `analysis/cluster_bootstrap.py`: cardholder-level cluster bootstrap for the main results.
+- `analysis/compare_variants.py`: variant vs main run, paired cardholder-level cluster bootstrap.
+- `analysis/burst_stratification.py --cluster cardholder`: Table 6 with IBM users as clusters.
+- `notebooks/reviewer_revision_colab.ipynb`: all runs in order.

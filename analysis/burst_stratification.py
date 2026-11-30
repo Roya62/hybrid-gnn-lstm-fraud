@@ -99,6 +99,10 @@ def main():
     ap.add_argument("--window-hours", type=float, default=72.0)
     ap.add_argument("--reference", default="seq", help="model compared against all others")
     ap.add_argument("--n-boot", type=int, default=2000)
+    ap.add_argument("--cluster", default="card", choices=["card", "cardholder"],
+                    help="bootstrap cluster: card (default, as before) or cardholder "
+                         "(IBM: User, so a user's cards stay together; Sparkov: same as card). "
+                         "cardholder writes burst_paired_<W>h_cardholder.csv")
     ap.add_argument("--equal-recall", type=float, default=0.80,
                     help="robustness check: group recall when every model is set to this overall recall")
     args = ap.parse_args()
@@ -168,7 +172,10 @@ def main():
                     det_r = (pr[mask] >= thr_r).astype(float)
                     b = int(np.sum((det_r == 1) & (det_o == 0)))
                     c = int(np.sum((det_r == 0) & (det_o == 1)))
-                    lo, hi = cluster_boot_diff(det_o, det_r, g["card"].to_numpy()[mask], args.n_boot, seed)
+                    clu = g["card"].astype(str)
+                    if args.cluster == "cardholder" and args.dataset == "ibm":
+                        clu = clu.str.split("_").str[0]
+                    lo, hi = cluster_boot_diff(det_o, det_r, clu.to_numpy()[mask], args.n_boot, seed)
                     paired_rows.append({
                         "seed": seed, "reference": args.reference, "ref_strategy": rk[1],
                         "other": model, "other_strategy": strat, "group": grp, "n": int(mask.sum()),
@@ -183,7 +190,8 @@ def main():
     gdf = pd.DataFrame(group_rows)
     gdf.to_csv(os.path.join(out_dir, f"burst_groups_{args.window_hours:g}h.csv"), index=False)
     if paired_rows:
-        pd.DataFrame(paired_rows).to_csv(os.path.join(out_dir, f"burst_paired_{args.window_hours:g}h.csv"), index=False)
+        suffix = "_cardholder" if args.cluster == "cardholder" else ""
+        pd.DataFrame(paired_rows).to_csv(os.path.join(out_dir, f"burst_paired_{args.window_hours:g}h{suffix}.csv"), index=False)
     if eq_rows:
         pd.DataFrame(eq_rows).to_csv(os.path.join(out_dir, f"burst_equal_recall_{args.window_hours:g}h.csv"), index=False)
     print(f"window = {args.window_hours} h")
