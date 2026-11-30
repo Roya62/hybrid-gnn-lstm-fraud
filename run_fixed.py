@@ -170,15 +170,18 @@ def main():
     df = load_data(args.dataset, data_path, args)
     rows, acct_rows, done = [], [], set()
     runs_csv = os.path.join(out_dir, "runs.csv")
-    if args.resume and os.path.exists(runs_csv):
-        prev = pd.read_csv(runs_csv)
-        for r in prev.to_dict("records"):
-            if os.path.exists(os.path.join(pred_dir, f"{r['model']}_{r['strategy']}_seed{int(r['seed'])}.npz")):
-                rows.append(r); done.add((r["model"], str(r["strategy"]), int(r["seed"])))
-        acct_csv = os.path.join(out_dir, "account_reference_baselines.csv")
-        if os.path.exists(acct_csv):
-            acct_rows = [r for r in pd.read_csv(acct_csv).to_dict("records")
-                         if ("account", str(r["strategy"]), int(r["seed"])) in done]
+    acct_csv = os.path.join(out_dir, "account_reference_baselines.csv")
+    # Always keep results from earlier calls (other models / seeds), so a later call such as
+    # `--models account` never wipes the transaction-level rows. A row is replaced only when the
+    # same model/strategy/seed is run again. --resume additionally SKIPS runs already finished.
+    prev_rows = pd.read_csv(runs_csv).to_dict("records") if os.path.exists(runs_csv) else []
+    prev_acct = pd.read_csv(acct_csv).to_dict("records") if os.path.exists(acct_csv) else []
+    key = lambda r: (r["model"], str(r["strategy"]), int(r["seed"]))
+    have_pred = lambda r: os.path.exists(os.path.join(pred_dir, f"{r['model']}_{r['strategy']}_seed{int(r['seed'])}.npz"))
+    rows = [r for r in prev_rows if have_pred(r)]
+    acct_rows = list(prev_acct)
+    if args.resume:
+        done = {key(r) for r in rows}
         print(f"Resuming: {len(done)} run(s) already finished will be skipped: {sorted(done)}")
     for seed in seeds:
         for model in models:
@@ -211,10 +214,11 @@ def main():
                        "fusion_lstm_weight": lstm_w}
                 for k, (v, lo, hi) in ci.items():
                     row[k], row[f"{k}_lo"], row[f"{k}_hi"] = v, lo, hi
-                rows.append(row)
+                rows = [r for r in rows if key(r) != (model, strat, seed)] + [row]
                 if model != "account":
                     save_test_meta(args.dataset, res["df_test"], cfg, out_dir, seed)
                 if model == "account":
+                    acct_rows = [r for r in acct_rows if (str(r["strategy"]), int(r["seed"])) != (strat, seed)]
                     acct_rows.append({"seed": seed, "strategy": strat, **account_reference_baselines(res, cfg)})
                 pd.DataFrame(rows).to_csv(os.path.join(out_dir, "runs.csv"), index=False)
 
@@ -228,10 +232,13 @@ def main():
 
     # paired comparisons: every non-baseline transaction-level model vs baseline, same seed & strategy
     comps = []
-    for seed in seeds:
-        for model in [m for m in models if m not in ("baseline", "account")]:
-            for strat in (["none"] if model == "lstm_only" else strategies):
-                base_strats = strategies if model == "lstm_only" else [strat]
+    # every finished run (incl. earlier calls), not only this call's --models / --strategies
+    all_models = sorted(set(runs["model"]))
+    all_strats = [x for x in ALL_STRATEGIES if x in set(runs["strategy"].astype(str))]
+    for seed in sorted(set(int(x) for x in runs["seed"])):
+        for model in [m for m in all_models if m not in ("baseline", "account")]:
+            for strat in (["none"] if model == "lstm_only" else all_strats):
+                base_strats = all_strats if model == "lstm_only" else [strat]
                 for bs in base_strats:
                     fa = os.path.join(pred_dir, f"baseline_{bs}_seed{seed}.npz")
                     fb = os.path.join(pred_dir, f"{model}_{strat}_seed{seed}.npz")
