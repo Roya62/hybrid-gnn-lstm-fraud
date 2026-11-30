@@ -31,7 +31,7 @@ McNemar test within each group.
 Usage (after run_fixed.py has saved predictions for the same seeds):
   python analysis/burst_stratification.py --dataset ibm --models seq,par,baseline
   python analysis/burst_stratification.py --dataset sparkov --window-hours 24
-Outputs: outcomes_fixed/<dataset>/burst_groups.csv, burst_paired.csv, burst_equal_recall.csv
+Outputs: outcomes_fixed/<dataset>/burst_groups_<W>h.csv, burst_paired_<W>h.csv, burst_equal_recall_<W>h.csv
 (the last is a robustness check: every model set to the same overall recall, default 0.80;
  it uses the test set to place the threshold, so it is a diagnostic, never a headline result)
 """
@@ -178,15 +178,15 @@ def main():
     if not group_rows:
         sys.exit(f"No predictions/test metadata found in {out_dir}. Run run_fixed.py first.")
     gdf = pd.DataFrame(group_rows)
-    gdf.to_csv(os.path.join(out_dir, "burst_groups.csv"), index=False)
+    gdf.to_csv(os.path.join(out_dir, f"burst_groups_{args.window_hours:g}h.csv"), index=False)
     if paired_rows:
-        pd.DataFrame(paired_rows).to_csv(os.path.join(out_dir, "burst_paired.csv"), index=False)
+        pd.DataFrame(paired_rows).to_csv(os.path.join(out_dir, f"burst_paired_{args.window_hours:g}h.csv"), index=False)
     if eq_rows:
-        pd.DataFrame(eq_rows).to_csv(os.path.join(out_dir, "burst_equal_recall.csv"), index=False)
+        pd.DataFrame(eq_rows).to_csv(os.path.join(out_dir, f"burst_equal_recall_{args.window_hours:g}h.csv"), index=False)
     print(f"window = {args.window_hours} h")
     print(gdf[gdf.group.isin(GROUPS)].groupby(["model", "strategy", "group"])[["n", "recall"]]
           .mean().round(3).unstack("group").to_string())
-    print(f"\nSaved burst_groups.csv / burst_paired.csv to {out_dir}")
+    print(f"\nSaved burst_groups_{args.window_hours:g}h.csv, burst_paired_{args.window_hours:g}h.csv, burst_equal_recall_{args.window_hours:g}h.csv to {out_dir}")
 
 
 if __name__ == "__main__":

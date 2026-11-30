@@ -127,6 +127,6 @@ python analysis/burst_stratification.py --dataset ibm --window-hours 24
 | `predictions/*.npz` | Per-transaction test probabilities, threshold and test index, for later analyses |
 | `run_settings.json` | Which corrections were active |
 | `test_meta_seed*.csv.gz` | Real card ID, time and label per test transaction (for the burst test) |
-| `burst_groups.csv`, `burst_paired.csv` | Burst-test results (written by `analysis/burst_stratification.py`) |
+| `burst_groups_<W>h.csv`, `burst_paired_<W>h.csv`, `burst_equal_recall_<W>h.csv` | Burst-test results (written by `analysis/burst_stratification.py`) |
 
 The usual diagnostic plots from `save_results_plots` also go to `outcomes_fixed/`.
