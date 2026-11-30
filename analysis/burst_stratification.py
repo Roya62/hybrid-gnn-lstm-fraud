@@ -31,7 +31,9 @@ McNemar test within each group.
 Usage (after run_fixed.py has saved predictions for the same seeds):
   python analysis/burst_stratification.py --dataset ibm --models seq,par,baseline
   python analysis/burst_stratification.py --dataset sparkov --window-hours 24
-Outputs: outcomes_fixed/<dataset>/burst_groups.csv, burst_paired.csv
+Outputs: outcomes_fixed/<dataset>/burst_groups.csv, burst_paired.csv, burst_equal_recall.csv
+(the last is a robustness check: every model set to the same overall recall, default 0.80;
+ it uses the test set to place the threshold, so it is a diagnostic, never a headline result)
 """
 import argparse
 import glob
@@ -97,12 +99,14 @@ def main():
     ap.add_argument("--window-hours", type=float, default=72.0)
     ap.add_argument("--reference", default="seq", help="model compared against all others")
     ap.add_argument("--n-boot", type=int, default=2000)
+    ap.add_argument("--equal-recall", type=float, default=0.80,
+                    help="robustness check: group recall when every model is set to this overall recall")
     args = ap.parse_args()
 
     out_dir = os.path.join(REPO, "outcomes_fixed", args.dataset)   # real runs only (quick runs live in outcomes_fixed_quick)
     pred_dir = os.path.join(out_dir, "predictions")
     models = [m.strip() for m in args.models.split(",") if m.strip()]
-    group_rows, paired_rows = [], []
+    group_rows, paired_rows, eq_rows = [], [], []
 
     for meta_f in sorted(glob.glob(os.path.join(out_dir, "test_meta_seed*.csv.gz"))):
         seed = int(re.search(r"seed(\d+)", meta_f).group(1))
@@ -116,6 +120,18 @@ def main():
             g = meta.loc[z["test_index"]]
             assert np.array_equal(g["y"].to_numpy(), z["y"]), f"label mismatch for {f}"
             preds[(model, strat)] = (g, z["p"], float(z["thr"]))
+            # Robustness check (diagnostic, NOT a headline metric): set each model's threshold so its
+            # overall test fraud recall equals --equal-recall, removing differences in operating point.
+            y_all, p_all = z["y"], z["p"]
+            thr_eq = float(np.quantile(p_all[y_all == 1], 1 - args.equal_recall))
+            eq = {"seed": seed, "model": model, "strategy": strat, "target_recall": args.equal_recall,
+                  "precision_at_target": float(y_all[p_all >= thr_eq].mean())}
+            for grp in GROUPS:
+                mask = (g["group"] == grp).to_numpy()
+                k = int((p_all[mask] >= thr_eq).sum()); n = int(mask.sum())
+                lo, hi = wilson(k, n)
+                eq[f"{grp}_recall"], eq[f"{grp}_lo"], eq[f"{grp}_hi"], eq[f"{grp}_n"] = (k / n if n else np.nan), lo, hi, n
+            eq_rows.append(eq)
             for grp in GROUPS + LEGIT_GROUPS:
                 mask = (g["group"] == grp).to_numpy()
                 n = int(mask.sum())
@@ -165,6 +181,8 @@ def main():
     gdf.to_csv(os.path.join(out_dir, "burst_groups.csv"), index=False)
     if paired_rows:
         pd.DataFrame(paired_rows).to_csv(os.path.join(out_dir, "burst_paired.csv"), index=False)
+    if eq_rows:
+        pd.DataFrame(eq_rows).to_csv(os.path.join(out_dir, "burst_equal_recall.csv"), index=False)
     print(f"window = {args.window_hours} h")
     print(gdf[gdf.group.isin(GROUPS)].groupby(["model", "strategy", "group"])[["n", "recall"]]
           .mean().round(3).unstack("group").to_string())
