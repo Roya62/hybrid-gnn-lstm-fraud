@@ -51,6 +51,7 @@ class IBMFraudConfigFixed(IBMFraudConfig):
         {"col": CARD_UID_COL,    "k": 1, "max_group_size": 500},
         {"col": "User",          "k": 1, "max_group_size": 500},
         {"col": "Merchant Name", "k": 1, "max_group_size": 500},
+        {"col": "MCC",           "k": 1, "max_group_size": 1000},  # as in the released config
     ]
     OUTCOME_DIR = "../outcomes_fixed"
 

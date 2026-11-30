@@ -18,7 +18,7 @@ to the published code. Corrections to inherited behaviour are applied from
 | H2 | IBM LSTM sequences grouped by `Card` (a per-user index) mixed many users | Sequence builder reads `cfg.SEQ_GROUP_KEY` if set; the fixed IBM config uses `card_uid` = `User_Card`. Without it, the original behaviour is unchanged | IBM sequential, parallel and LSTM-only |
 | H3 | IBM LSTM loops only early-stopped in fold 1 | `break` now runs in every fold | IBM sequential, parallel and LSTM-only |
 | H4 | Comment credited the `pos_weight` cap of 20 with fixing a collapse; after downsampling neg/pos is 10 or 4.4, so the cap never binds | Comment corrected; behaviour unchanged | all six LSTM training loops |
-| 10 | IBM graph used `Card` for card chains and intra_group groups | `IBMFraudConfigFixed` uses `card_uid` | `ibm/fixes.py` |
+| 10 | IBM graph used `Card` for card chains and intra_group groups | `IBMFraudConfigFixed` uses `card_uid`; the other multi-relation relations (User, Merchant Name, MCC) are kept exactly as in the released config. Runs made before 30 Nov 2026 13:50 omitted the MCC relation by mistake and should be re-run for multi_relation and hybrid | `ibm/fixes.py` |
 | 3 | IBM baseline (`gatv2_model.py`) uses `GATConv`, while the hybrids use `GATv2Conv` | `patch_gatv2_module()` builds the baseline with `GATv2Conv` (like-for-like comparison) | `ibm/fixes.py` |
 | 4 | `utils.train_loop` only early-stopped in fold 1 (baseline and account models) | `train_loop_fixed` | `ibm/fixes.py` |
 | H6 | Account results had no reference point | Runner reports all-fraud F1 and a logistic-regression baseline on the same account features and split | `run_fixed.py` |
