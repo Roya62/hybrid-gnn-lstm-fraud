@@ -113,7 +113,10 @@ def main():
         meta = assign_groups(pd.read_csv(meta_f), args.window_hours)
         preds = {}
         for f in glob.glob(os.path.join(pred_dir, f"*_seed{seed}.npz")):
-            model, strat = re.match(r"(.+?)_(multi_relation|hybrid|intra_group|none)_seed", os.path.basename(f)).groups()
+            mt = re.match(r"(.+?)_(multi_relation|hybrid|intra_group|none)_seed", os.path.basename(f))
+            if mt is None:          # e.g. account-level predictions: not transaction-level, no burst groups
+                continue
+            model, strat = mt.groups()
             if model not in models:
                 continue
             z = np.load(f)
