@@ -93,6 +93,7 @@ analysis/
 notebooks/
   paper_reproduction.ipynb    reproduces the paper
 account_level/            account-level model and notebook (not part of the paper; see its README)
+money_flow_aml/           follow-up study: directed money-flow graphs on IBM AML (not part of the paper; see its README)
 tests/                    checks for the ablation code
 ```
 
