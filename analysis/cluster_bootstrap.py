@@ -1,4 +1,4 @@
-"""Cardholder-level cluster bootstrap for the main results (reviewer comment 5).
+"""Cardholder-level cluster bootstrap for the main results (Tables 2, 3 and 4 of the paper).
 
 Uses only the saved test predictions; no retraining.
 

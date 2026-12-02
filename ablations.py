@@ -1,4 +1,4 @@
-"""Ablations and measurements for the reviewer revision (no model file is edited).
+"""Ablations and cost measurements (Table 7 and Table A2 of the paper); no model file is edited.
 
 Each ablation replaces one function or class inside an already-imported model
 module before training starts, so everything else (data, splits, graphs,

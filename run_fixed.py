@@ -1,35 +1,31 @@
 """
-run_fixed.py — run the CORRECTED experiments with several seeds and report
-uncertainty and paired comparisons against the GAT baseline.
+run_fixed.py: train and evaluate the models reported in the paper.
 
-The published / main-branch results are the reference and are not touched:
-everything here is written to outcomes_fixed/.
+For each dataset, graph strategy and model, runs the five-fold group-aware protocol,
+evaluates the five-model ensemble on the held-out test set and writes
+outcomes_fixed/<dataset>/runs.csv plus one prediction file per run (used by the
+scripts in analysis/).
 
-Corrections applied (see the code review doc):
-  H1  parallel fusion: per-node attention (in lstm_gat_parallel_model.py)
-  H2  IBM LSTM sequences grouped by real card ID (User_Card)    [--no-card-uid to disable]
-  H3  IBM LSTM early stopping in every fold (in the model files)
-  10  IBM graphs use the real card ID for card / intra_group edges [--no-card-uid to disable]
-  3   IBM baseline built with GATv2Conv, like the hybrids         [--no-gatv2conv to disable]
-  4   IBM baseline/account early stopping in every fold
-  H6  account model reported next to an all-fraud and a logistic-regression baseline
-
-Burst-detection test: after a run, `python analysis/burst_stratification.py --dataset ibm`
-splits fraud recall into first-fraud-on-card vs later-in-burst (see that file).
+Settings that differ from the released code of Amiri and Jaf (2026a):
+  - IBM cards are identified by the user-card pair (User_Card), for graph edges and
+    LSTM sequences                                         [--no-card-uid to disable]
+  - the IBM baseline uses GATv2Conv, like the hybrids      [--no-gatv2conv to disable]
+  - early stopping in every fold; per-node attention in the Parallel fusion
 
 Examples (from the repository root):
-  python run_fixed.py --dataset ibm --data /content/drive/MyDrive/reduced_dataset.parquet
-  python run_fixed.py --dataset sparkov --data /content/data   # folder with fraudTrain.csv, fraudTest.csv
-  python run_fixed.py --dataset ibm --data X --models baseline,seq --strategies intra_group --seeds 42
-  python run_fixed.py ... --resume       # after a crash: skip runs already finished
-  python run_fixed.py ... --quick        # few epochs, 2 folds: checks the code runs, results meaningless
+  python run_fixed.py --dataset ibm --data /content/drive/MyDrive/reduced_dataset.parquet --seeds 42
+  python run_fixed.py --dataset sparkov --data /content/data --seeds 42   # folder with fraudTrain.csv, fraudTest.csv
+  python run_fixed.py ... --models baseline,seq --strategies intra_group
+  python run_fixed.py ... --resume       # after an interruption: skip runs already finished
+  python run_fixed.py ... --quick        # few epochs, 2 folds: checks the code runs; results meaningless
 
-Reviewer-revision extras (results go to a SEPARATE folder; outcomes_fixed is never touched):
+Further options (results go to a separate folder; outcomes_fixed is never touched):
   --ablation shuffled_history|concat_fusion|mlp_encoder   (see ablations.py)
-        default output folder: outcomes_ablation/<ablation>/<dataset>
+        output folder: outcomes_ablation/<ablation>/<dataset>
   --outdir NAME          output root folder instead of outcomes_fixed (e.g. outcomes_cost)
   --graph-stats          also save graph_stats.csv (nodes, edges, mean degree of every graph built)
-  Every run also records training minutes, test-inference seconds and peak GPU memory.
+  --models account       account-level model (account_level/, not part of the paper)
+Every run also records training minutes, test-inference seconds and peak GPU memory.
 """
 import argparse
 import importlib
@@ -56,6 +52,7 @@ MODULES = {"baseline": "gatv2_model", "seq": "lstm_gat_sequential_model",
 
 def setup_paths(dataset):
     os.chdir(os.path.join(REPO, dataset))            # OUTCOME_DIR "../outcomes_fixed" -> repo root
+    sys.path.insert(0, os.path.join(REPO, "account_level", dataset))  # account-level model (not in the paper)
     sys.path.insert(0, os.path.join(REPO, "lstm_solo", dataset))
     sys.path.insert(0, os.path.join(REPO, dataset))  # dataset folder first: its utils/config win
 
@@ -152,7 +149,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", required=True, choices=["ibm", "sparkov"])
     ap.add_argument("--data", required=True, help="IBM file path, or Sparkov folder")
-    ap.add_argument("--models", default=",".join(ALL_MODELS))
+    ap.add_argument("--models", default="baseline,seq,par,lstm_only",
+                    help="comma list; add \"account\" for the account-level model (not in the paper)")
     ap.add_argument("--strategies", default=",".join(ALL_STRATEGIES))
     ap.add_argument("--seeds", default="42,43,44")
     ap.add_argument("--n-boot", type=int, default=1000)

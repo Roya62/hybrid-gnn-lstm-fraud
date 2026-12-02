@@ -9,3 +9,8 @@ outcomes/
 .DS_Store
 .venv/
 venv/
+
+# results written by the scripts
+outcomes*/
+paper_tables/
+paper_figures/

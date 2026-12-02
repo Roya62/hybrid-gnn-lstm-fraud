@@ -1,12 +1,12 @@
 """Checks for ablations.py (CPU, synthetic tensors, real model classes).
 
-  python test_ablations.py
+  python tests/test_ablations.py
 """
 import importlib, os, sys
 import numpy as np
 import torch
 
-REPO = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 import ablations as A
 

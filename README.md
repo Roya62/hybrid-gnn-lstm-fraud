@@ -1,117 +1,138 @@
-# Hybrid LSTM+GAT Fraud Detection
+# Fixed Topology, Variable Architecture
 
-> **Branch `fix/hybrid-corrections`:** code-review corrections and a multi-seed runner. See [FIXES.md](FIXES.md). `main` holds the reference results.
+Code for the paper
 
-Extends the fixed-architecture, variable-topology framework from
-*Isolating Graph Topology from Model Architecture in GNN-Based Fraud
-Detection* (Amiri & Jaf, University of Sunderland, 2026) by holding
-**topology fixed** and varying the **architecture** instead — the inverse
-experiment, testing whether the paper's topology ranking
-(`multi_relation` > `hybrid` > `intra_group`) survives the swap.
+> **Fixed Topology, Variable Architecture: A controlled study of sequential and parallel LSTM–GAT hybrids for credit card fraud detection**
+> Roya Amiri and Sardar Jaf, School of Computer Science and Engineering, University of Sunderland.
+> Manuscript under review.
 
-This repo is self-contained: `ibm/config.py`, `ibm/utils.py`, and
-`ibm/gatv2_model.py` are copied from the original project so every file
-here runs independently, without needing the original repository present
-alongside it. Full credit for the underlying framework, graph-construction
-strategies, and leakage-safe evaluation protocol belongs to the original
-paper and codebase.
+The study holds the graph topology fixed and varies the model architecture: the inverse of
+Amiri and Jaf (2026a), which fixed the architecture (GATv2) and varied the topology. Two hybrid
+architectures are compared with a GATv2-only and an LSTM-only baseline on three graph
+construction strategies and two datasets, under the same group-aware evaluation protocol.
 
----
+| Architecture | Idea |
+|---|---|
+| **GATv2 baseline** | Two-layer GATv2 on the transaction graph |
+| **Sequential LSTM→GAT** | A per-card LSTM encodes each transaction's history (earlier transactions only); GATv2 then runs on the LSTM output |
+| **Parallel LSTM‖GAT** | LSTM and GATv2 read the same input independently; per-node cross-attention fusion with zero-initialised value projections, so training starts as the GATv2 baseline |
+| **LSTM-only** | The LSTM branch with a classification head and no graph |
 
-## Project Structure
+Graph strategies (from Amiri and Jaf 2026a, 2026b): **multi-relation temporal**, **hybrid structural-similarity** (FAISS) and **intra-group**.
+Datasets: **Sparkov** (dense graphs, mean node degree 9.2) and **IBM TabFormer** (sparse, 4.6).
 
-```
-hybrid-gnn-lstm-fraud/
-├── ibm/
-│   ├── config.py                         # unmodified, from the original project
-│   ├── utils.py                          # unmodified, from the original project
-│   ├── gatv2_model.py                    # unmodified, from the original project
-│   ├── lstm_gat_sequential_model.py      # NEW — Sequential LSTM→GAT hybrid
-│   ├── lstm_gat_parallel_model.py        # NEW — Parallel LSTM‖GAT hybrid
-│   └── account_gat_homogeneous_model.py  # NEW — account-level (not transaction-level) GAT
-│
-├── notebooks/
-│   └── run_all_colab.ipynb               # runs all 3 + GATv2 baseline end-to-end
-│
-├── requirements.txt
-└── README.md
-```
+## Main results
 
----
+F1 difference from the GATv2 baseline, in percentage points, with 95 per cent paired cardholder-level cluster-bootstrap intervals (Table 4 of the paper):
 
-## The Three Extensions
+| Strategy | Sparkov Sequential | Sparkov Parallel | IBM Sequential | IBM Parallel |
+|---|---|---|---|---|
+| Multi-relation | +2.6 (1.7, 3.6) | −0.3 (−1.3, 0.6) | +5.1 (4.4, 5.9) | +4.0 (3.3, 4.8) |
+| Hybrid structural-similarity | +5.9 (4.5, 7.4) | +3.8 (2.4, 5.1) | +6.4 (5.5, 7.4) | +8.2 (7.2, 9.2) |
+| Intra-group | +3.5 (2.6, 4.5) | +1.6 (0.6, 2.5) | +6.5 (5.6, 7.5) | +6.7 (5.8, 7.8) |
 
-| File | Architecture | Graph strategies | Node granularity |
-|---|---|---|---|
-| `lstm_gat_sequential_model.py` | LSTM encodes each card's chronological transaction sequence causally (per-node, not broadcast); GAT then reasons over the LSTM output using the same `edge_index` as the active strategy | `multi_relation`, `hybrid`, `intra_group` | Transaction |
-| `lstm_gat_parallel_model.py` | LSTM and GAT read the same `encode()` output independently; merged via cross-attention (GAT features query LSTM features) before classification, instead of a pipeline | `multi_relation`, `hybrid`, `intra_group` | Transaction |
-| `account_gat_homogeneous_model.py` | Reuses `GATFraudModel` **unchanged** — only the topology and node granularity change | `similarity`, `shared_merchant`, `combined` | Account (aggregated) |
+- The gains are concentrated in frauds that follow an earlier fraud on the same card; the hybrids do not consistently improve detection of the first fraud on a card (Tables 5–6).
+- Shuffling each card's history lowers the Sequential architecture's F1 in every configuration, so chronological order contributes to its gain (Table 7).
+- On IBM, training takes about 56 minutes for the LSTM-containing models against 1.3 minutes for GATv2 (Table A2).
 
-All three run under the same leakage-safe protocol as the original
-framework: group-aware holdout split, group-stratified 5-fold
-cross-validation, train-only feature fitting, pooled-validation threshold
-tuning, and 5-fold ensemble averaging at test time. Nothing about the
-evaluation methodology changes — only the model (files 1–2) or the
-topology/granularity (file 3) does.
+The results describe offline batch classification: graph edges are undirected, so information from later transactions can reach earlier ones through message passing.
 
-`account_gat_homogeneous_model.py` collapses each account's full
-transaction history into a single node (`build_account_dataframe`) and
-constructs a new account-to-account graph (`build_account_graph_edges`)
-instead of the transaction-level graph builder — everything else (model,
-training loop, evaluation) is imported from `gatv2_model.py` / `utils.py`
-without modification, since a pure-GAT model needs no new architecture
-code, only a different topology.
+## Reproducing the paper
 
----
+Open **[`notebooks/paper_reproduction.ipynb`](notebooks/paper_reproduction.ipynb)** in Google Colab (A100 GPU recommended) and run it from top to bottom. It produces every table and figure of the paper; results are kept on Google Drive, so the sections can be run on different days.
 
-## Setup
+| Paper | Produced by | Output |
+|---|---|---|
+| Tables 1–3 | `run_fixed.py`, `analysis/cluster_bootstrap.py` | `outcomes_fixed/<dataset>/runs.csv`, `cluster_ci.csv` |
+| Table 4, Figures 5–7 | `analysis/cluster_bootstrap.py`, `analysis/make_figures.py` | `cluster_paired.csv`, `paper_figures/` |
+| Tables 5–6, matched recall | `analysis/burst_stratification.py --cluster cardholder` | `burst_groups_72h.csv`, `burst_paired_72h_cardholder.csv`, `burst_equal_recall_72h.csv` |
+| Table 7 | `run_fixed.py --ablation …`, `analysis/compare_variants.py` | `outcomes_ablation/<ablation>/<dataset>/variant_vs_main.csv` |
+| Tables A1–A2 | `run_fixed.py --graph-stats --outdir outcomes_cost` | `outcomes_cost/<dataset>/graph_stats.csv`, `runs.csv` |
+| All tables as CSV | `analysis/make_tables.py` | `paper_tables/` |
+
+From a terminal, the main experiments are:
 
 ```bash
-git clone https://github.com/<your-username>/hybrid-gnn-lstm-fraud.git
-cd hybrid-gnn-lstm-fraud
 pip install -r requirements.txt
+python run_fixed.py --dataset sparkov --data /path/to/sparkov_folder --seeds 42   # fraudTrain.csv, fraudTest.csv
+python run_fixed.py --dataset ibm --data /path/to/reduced_dataset.parquet --seeds 42
+python analysis/cluster_bootstrap.py --dataset sparkov
+python analysis/cluster_bootstrap.py --dataset ibm
+python analysis/make_tables.py
+python analysis/make_figures.py
 ```
 
-You'll also need the IBM Credit Card Transactions dataset
-(`reduced_dataset.parquet` or equivalent) — this repo does not redistribute
-the data itself.
+`python tests/test_ablations.py` checks the ablation code on synthetic tensors (CPU, under a minute).
 
----
+## Data
 
-## Running
+Both datasets are synthetic and publicly available:
+- **Sparkov**: [Credit card transactions fraud detection dataset](https://www.kaggle.com/datasets/kartik2112/fraud-detection) (Shenoy 2020), files `fraudTrain.csv` and `fraudTest.csv`.
+- **IBM TabFormer**: [synthetic credit card transactions](https://github.com/IBM/TabFormer) (Padhi et al. 2021), as a parquet file.
 
-### Locally / on a server
+Pre-processing and down-sampling are those of Amiri and Jaf (2026a): Sparkov to an 18.4 per cent fraud rate (52,394 transactions), IBM to a 1:10 ratio (327,327 transactions, 9.09 per cent fraud).
 
-```bash
-cd ibm
-python lstm_gat_sequential_model.py       # edit the __main__ block's data path first
-python lstm_gat_parallel_model.py
-python account_gat_homogeneous_model.py
+## Repository structure
+
+```
+run_fixed.py              trains and evaluates all models (main runs, ablations, cost measurements)
+ablations.py              shuffled-history, MLP-encoder and concatenation ablations; cost meter
+ibm/, sparkov/            per-dataset configuration, data loading, graph construction and models
+  config.py, utils.py, gatv2_model.py     released code of Amiri and Jaf (2026a), unchanged
+  fixes.py                                corrections applied at run time (see below)
+  lstm_gat_sequential_model.py            Sequential LSTM→GAT
+  lstm_gat_parallel_model.py              Parallel LSTM‖GAT
+lstm_solo/                LSTM-only model, per dataset
+analysis/
+  cluster_bootstrap.py    cardholder-level cluster bootstrap (Tables 2–4)
+  burst_stratification.py first fraud versus within-burst fraud (Tables 5–6)
+  compare_variants.py     ablation and variant runs against the main runs (Table 7)
+  make_tables.py          all tables as CSV files
+  make_figures.py         Figures 5–7
+  stats.py, rebuild_runs.py   helpers used by run_fixed.py
+notebooks/
+  paper_reproduction.ipynb    reproduces the paper
+account_level/            account-level model and notebook (not part of the paper; see its README)
+tests/                    checks for the ablation code
 ```
 
-Each script trains all of its graph strategies in one run and saves plots
-+ CSV summaries to `../outcomes/`.
+## Differences from the released code of Amiri and Jaf (2026a)
 
-### Google Colab
+The files copied from the earlier study (`config.py`, `utils.py`, `gatv2_model.py`) are unchanged. The corrections below are applied at run time from `ibm/fixes.py` and `sparkov/fixes.py`, and every architecture uses them:
 
-Open `notebooks/run_all_colab.ipynb`, set `REPO_URL` and `IBM_DATA_PATH`
-in Cell 2, and run top to bottom. It runs the GATv2 baseline plus all
-three extensions and produces one combined comparison table.
+- **IBM card key.** In IBM, `Card` is an index of a user's cards, so `Card` alone merges the cards of different users. Graph edges and LSTM sequences use the user–card pair instead (`--no-card-uid` restores the original key).
+- **IBM attention operator.** The IBM baseline uses GATv2Conv, like the hybrids and the Sparkov baseline (`--no-gatv2conv` restores GATConv).
+- **Early stopping** is applied in every cross-validation fold.
+- **Parallel fusion** normalises its attention over the two sources within each node; its value projections are zero-initialised.
+- **Low-memory IBM loading** reads only the down-sampled rows; the resulting data are identical to the original loader's.
 
----
+Optional section 6 of the notebook evaluates the first two corrections separately.
 
-## Results Format
+## Citation
 
-Every run appends a row to `outcomes/ibm_results_summary.csv` with F1,
-precision, recall, ROC-AUC, Average Precision, log-loss, and Brier score,
-plus diagnostic plots (confusion matrix, ROC curve, PR curve, threshold
-tuning) per architecture × strategy combination.
+If you use this code, please cite the paper (manuscript under review; the reference will be updated on publication) and the study it builds on:
 
----
+```bibtex
+@unpublished{amiri_jaf_fixed_topology,
+  author = {Amiri, Roya and Jaf, Sardar},
+  title  = {Fixed Topology, Variable Architecture: A controlled study of sequential and parallel
+            {LSTM--GAT} hybrids for credit card fraud detection},
+  note   = {Manuscript under review},
+  year   = {2026}
+}
 
-## Attribution
+@article{amiri_jaf_2026a,
+  author  = {Amiri, Roya and Jaf, Sardar},
+  title   = {Isolating graph topology from model architecture in {GNN}-based fraud detection: an empirical framework},
+  journal = {Big Data and Cognitive Computing},
+  volume  = {10},
+  number  = {9},
+  pages   = {294},
+  year    = {2026},
+  doi     = {10.3390/bdcc10090294}
+}
+```
 
-- Original framework, paper, graph-construction strategies (`multi_relation`,
-  `hybrid`, `intra_group`), and leakage-safe evaluation protocol:
-  Roya Amiri & Sardar Jaf, University of Sunderland, 2026.
-- LSTM+GAT hybrid architectures and account-level extension: this repo.
+## Licence
+
+See [LICENSE](LICENSE).
