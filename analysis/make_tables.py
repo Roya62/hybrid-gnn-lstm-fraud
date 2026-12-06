@@ -159,7 +159,7 @@ def table7():
     rows = []
     for arch, name, abl, m in spec:
         row = [arch, name]
-        for d, strats in (("sparkov", STRATS), ("ibm", ["multi_relation"])):
+        for d, strats in (("sparkov", STRATS), ("ibm", STRATS)):
             v = read("outcomes_ablation", abl, d, "variant_vs_main.csv")
             for s in strats:
                 s2 = "none" if m == "lstm_only" else s
@@ -169,7 +169,8 @@ def table7():
                               x.iloc[0].vs_main_same_model_hi) if ok else "—")
         rows.append(row)
     save("Table_7", pd.DataFrame(rows, columns=["Architecture", "Ablation", "Sparkov multi-relation", "Sparkov hybrid",
-                                                "Sparkov intra-group", "IBM multi-relation"]))
+                                                "Sparkov intra-group", "IBM multi-relation", "IBM hybrid",
+                                                "IBM intra-group"]))
 
 
 def table_a1():
