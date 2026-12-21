@@ -267,6 +267,12 @@ pre-sampling check).
 
 ## 6. Decisions pending (author approval)
 
+*Update:* L1 (full histories), L2 (natural prevalence) and L3 (temporal holdout) are now
+implemented as a separate, enhanced protocol: see [`TEMPORAL_PROTOCOL.md`](TEMPORAL_PROTOCOL.md)
+and `run_temporal.py`. The `--corrections` runs described above are unchanged. The original
+list follows.
+
+
 1. **L1, context from the full history.** The LSTM sequences (and optionally the graphs) would
    be built from every transaction of a card, with predictions and losses still computed only
    on the sampled rows. This is the change most likely to settle whether the within-burst gain
