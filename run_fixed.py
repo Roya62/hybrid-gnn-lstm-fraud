@@ -26,6 +26,12 @@ Further options (results go to a separate folder; outcomes_fixed is never touche
   --graph-stats          also save graph_stats.csv (nodes, edges, mean degree of every graph built)
   --models account       account-level model (account_level/, not part of the paper)
 Every run also records training minutes, test-inference seconds and peak GPU memory.
+
+Corrected implementation (see CORRECTIONS.md; not used for the results in outcomes_fixed):
+  --corrections all      chrono_order + causal_features + presample_features
+  --corrections chrono_order,causal_features    any subset, to attribute changes
+        output folder: outcomes_corrected/<dataset> (or --outdir); never outcomes_fixed
+  --corrections none     (default) the code path behind outcomes_fixed, unchanged
 """
 import argparse
 import importlib
@@ -41,6 +47,7 @@ REPO = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO)
 from analysis.stats import bootstrap_ci, paired_bootstrap_diff, mcnemar, n_params  # noqa: E402
 import ablations  # noqa: E402
+from corrections.common import parse_corrections  # noqa: E402
 
 ALL_MODELS = ["baseline", "seq", "par", "lstm_only", "account"]
 ALL_STRATEGIES = ["multi_relation", "hybrid", "intra_group"]
@@ -76,9 +83,11 @@ def make_cfg(dataset, seed, args, account=False):
         else:
             cfg = fixes.CardFraudConfigFixed()
     cfg.SEED = seed
+    if args.corrections:
+        importlib.import_module(f"corrections.{dataset}").apply_to_config(cfg, args.corrections)
     if args.quick:
         cfg.MAX_EPOCHS, cfg.N_SPLITS, cfg.EVAL_EVERY, cfg.PATIENCE_CHECKS = 10, 2, 5, 1
-        cfg.OUTCOME_DIR = "../outcomes_fixed_quick"   # plots too: never mix with real runs
+        cfg.OUTCOME_DIR = "../outcomes_corrected_quick" if args.corrections else "../outcomes_fixed_quick"  # plots too: never mix with real runs
     return cfg
 
 
@@ -89,12 +98,20 @@ def load_data(dataset, path, args):
         cfg = importlib.import_module("config").IBMFraudConfig()
         if args.downsample_ratio:
             cfg.DOWNSAMPLE_RATIO = args.downsample_ratio
+        if args.corrections:
+            corr = importlib.import_module("corrections.ibm")
+            df = corr.load_and_preprocess_corrected(path, cfg, args.corrections)
+            return df if args.no_card_uid else fixes.add_card_uid(df)
         # identical output to utils.load_and_preprocess, but samples before parsing (low RAM)
         df = fixes.load_and_preprocess_lowmem(path, cfg)
         return df if args.no_card_uid else fixes.add_card_uid(df)
     cfg = importlib.import_module("config").CardFraudConfig()
     if args.downsample_nonfraud is not None:
         cfg.DOWNSAMPLE_NONFRAUD = args.downsample_nonfraud
+    if args.corrections:
+        corr = importlib.import_module("corrections.sparkov")
+        return corr.load_and_preprocess_corrected(os.path.join(path, "fraudTrain.csv"),
+                                                  os.path.join(path, "fraudTest.csv"), cfg, args.corrections)
     return utils.load_and_preprocess(train_path=os.path.join(path, "fraudTrain.csv"),
                                      test_path=os.path.join(path, "fraudTest.csv"), cfg=cfg)
 
@@ -162,23 +179,36 @@ def main():
     ap.add_argument("--ablation", default="none", choices=list(ablations.ABLATIONS))
     ap.add_argument("--outdir", default=None, help="output root folder (default outcomes_fixed)")
     ap.add_argument("--graph-stats", action="store_true", help="save graph_stats.csv")
+    ap.add_argument("--corrections", default="none",
+                    help="none (default) | all | comma list of chrono_order, causal_features, "
+                         "presample_features; see CORRECTIONS.md")
     ap.add_argument("--downsample-ratio", type=int, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--downsample-nonfraud", type=int, default=None, help=argparse.SUPPRESS)
     args = ap.parse_args()
+    args.corrections = parse_corrections(args.corrections)
+    if args.corrections and "account" in args.models.split(","):
+        raise SystemExit("--corrections applies to the transaction-level models only (not 'account')")
 
     data_path = os.path.abspath(args.data)
     setup_paths(args.dataset)
     # quick smoke tests go to a separate folder so they can never mix with real results
     if args.quick:
-        out_root = "outcomes_fixed_quick"
+        out_root = "outcomes_corrected_quick" if args.corrections else "outcomes_fixed_quick"
     elif args.outdir:
         out_root = args.outdir
     elif args.ablation != "none":
-        out_root = os.path.join("outcomes_ablation", args.ablation)
+        out_root = os.path.join("outcomes_ablation" + ("_corrected" if args.corrections else ""), args.ablation)
+    elif args.corrections:
+        out_root = "outcomes_corrected"
     else:
         out_root = "outcomes_fixed"
-    if (args.no_card_uid or args.no_gatv2conv or args.ablation != "none") and out_root == "outcomes_fixed":
+    if (args.no_card_uid or args.no_gatv2conv or args.ablation != "none" or args.corrections) \
+            and out_root == "outcomes_fixed":
         raise SystemExit("variant runs must not write into outcomes_fixed: pass --outdir")
+    if args.corrections and "corrected" not in out_root:
+        # keeps corrected results out of every folder that holds original results
+        raise SystemExit("corrected runs must write to a folder whose name contains 'corrected' "
+                         "(e.g. --outdir outcomes_cost_corrected)")
     out_dir = os.path.join(REPO, out_root, args.dataset)
     pred_dir = os.path.join(out_dir, "predictions")
     os.makedirs(pred_dir, exist_ok=True)
@@ -305,7 +335,8 @@ def main():
     json.dump({"args": vars(args), "output_root": out_root, "corrections": {
         "card_uid": args.dataset == "ibm" and not args.no_card_uid,
         "gatv2conv_baseline": args.dataset == "ibm" and not args.no_gatv2conv,
-        "early_stop_fixed": True, "fusion_fixed": True}},
+        "early_stop_fixed": True, "fusion_fixed": True,
+        "implementation_corrections": list(args.corrections)}},
         open(os.path.join(out_dir, "run_settings.json"), "w"), indent=2)
     print(f"\nSaved to {out_dir}")
 
