@@ -70,9 +70,16 @@ def load_and_preprocess_corrected(train_path, test_path, cfg, corrections):
     # ---- identical to utils.load_and_preprocess up to the down-sampling ----
     df1 = pd.read_csv(test_path)
     df2 = pd.read_csv(train_path)
-    df = pd.concat([df1, df2], ignore_index=True).dropna()
+    df = pd.concat([df1, df2], ignore_index=True)
+    na = df.isna().sum(); na = na[na > 0]
+    if len(na):
+        print(f"WARNING: rows with missing values are dropped, as in the original loader: {na.to_dict()} "
+              "(expected none; an extra column such as merch_zipcode is the usual cause)")
+    df = df.dropna()
     del df1, df2; gc.collect()
     print(f"Combined: {len(df):,} transactions")
+    if len(df) != 1_852_394 and len(df) > 100_000:
+        print(f"WARNING: {len(df):,} transactions; the Sparkov dataset has 1,852,394")
 
     df["trans_date_trans_time"] = pd.to_datetime(df["trans_date_trans_time"])
     df["dob"] = pd.to_datetime(df["dob"])
@@ -96,6 +103,9 @@ def load_and_preprocess_corrected(train_path, test_path, cfg, corrections):
 
     # ---- identical to the original from here on ----
     nonfraud_idx = df.index[df["is_fraud"] == 0]
+    if 0 < len(nonfraud_idx) <= cfg.DOWNSAMPLE_NONFRAUD:
+        raise ValueError(f"down-sampling would remove all {len(nonfraud_idx):,} legitimate transactions "
+                         f"(DOWNSAMPLE_NONFRAUD = {cfg.DOWNSAMPLE_NONFRAUD:,}); check the input files")
     n_drop = min(len(nonfraud_idx), cfg.DOWNSAMPLE_NONFRAUD)
     drop_idx = np.random.RandomState(cfg.SEED).choice(nonfraud_idx, size=n_drop, replace=False)
     df = df.drop(drop_idx).reset_index(drop=True)
