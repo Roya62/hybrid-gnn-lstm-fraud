@@ -21,6 +21,7 @@ from matplotlib.lines import Line2D  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "paper_figures")
+MAIN = "outcomes_fixed"   # `--variant corrected`: outcomes_corrected -> paper_figures_corrected
 STRATS = ["multi_relation", "hybrid", "intra_group"]
 LABELS = ["Multi-relation", "Hybrid\nstruct.-sim.", "Intra-group"]
 STY = {"baseline": dict(fc="white", hatch=None, label="GATv2 (baseline)"),
@@ -30,7 +31,7 @@ DPI = 200
 
 
 def load(d):
-    base = os.path.join(ROOT, "outcomes_fixed", d)
+    base = os.path.join(ROOT, MAIN, d)
     return pd.read_csv(os.path.join(base, "cluster_ci.csv")), pd.read_csv(os.path.join(base, "cluster_paired.csv"))
 
 
@@ -89,6 +90,11 @@ def delta_figure(fname):
 
 
 if __name__ == "__main__":
+    import argparse
+    _ap = argparse.ArgumentParser()
+    _ap.add_argument("--variant", default="original", choices=["original", "corrected"])
+    if _ap.parse_args().variant == "corrected":
+        MAIN, OUT = "outcomes_corrected", os.path.join(ROOT, "paper_figures_corrected")
     plt.rcParams["font.family"] = "DejaVu Sans"
     os.makedirs(OUT, exist_ok=True)
     f1_figure("sparkov", "figure_5.png")

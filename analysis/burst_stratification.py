@@ -103,11 +103,13 @@ def main():
                     help="bootstrap cluster: card (default, as before) or cardholder "
                          "(IBM: User, so a user's cards stay together; Sparkov: same as card). "
                          "cardholder writes burst_paired_<W>h_cardholder.csv")
+    ap.add_argument("--root", default="outcomes_fixed",
+                    help="results folder: outcomes_fixed (default) or outcomes_corrected")
     ap.add_argument("--equal-recall", type=float, default=0.80,
                     help="robustness check: group recall when every model is set to this overall recall")
     args = ap.parse_args()
 
-    out_dir = os.path.join(REPO, "outcomes_fixed", args.dataset)   # real runs only (quick runs live in outcomes_fixed_quick)
+    out_dir = os.path.join(REPO, args.root, args.dataset)   # real runs only (quick runs live in outcomes_fixed_quick)
     pred_dir = os.path.join(out_dir, "predictions")
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     group_rows, paired_rows, eq_rows = [], [], []
