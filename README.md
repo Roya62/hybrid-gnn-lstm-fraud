@@ -72,6 +72,14 @@ Both datasets are synthetic and publicly available:
 
 Pre-processing and down-sampling are those of Amiri and Jaf (2026a): Sparkov to an 18.4 per cent fraud rate (52,394 transactions), IBM to a 1:10 ratio (327,327 transactions, 9.09 per cent fraud).
 
+## Corrected implementation (branch `claude/project-thread-ql4xb2`)
+
+[`CORRECTIONS.md`](CORRECTIONS.md) documents four implementation issues found after the runs above, and opt-in corrections for them (`run_fixed.py --corrections all`), with tests (`tests/test_corrections.py`) and a Colab notebook (`notebooks/corrected_runs.ipynb`). The issues are: the Sparkov edge order, the Sparkov amount-average look-ahead, the IBM train/test feature mismatch, and history features computed after down-sampling. Corrected results go to `outcomes_corrected*/`; the results above are not changed.
+
+## Revised temporal protocol (branch `claude/project-thread-ql4xb2`)
+
+[`TEMPORAL_PROTOCOL.md`](TEMPORAL_PROTOCOL.md) describes an enhanced protocol for this study. It uses a chronological 70/15/15 split, keeps every transaction and samples only the training targets (1:10 or 1:20), builds LSTM histories from full card histories, uses causal past-to-present graphs, and evaluates at the natural fraud prevalence. Entry point: `run_temporal.py`. Tests: `tests/test_temporal.py`. Colab: `notebooks/temporal_protocol.ipynb`. Its results go to `outcomes_temporal*/` and are not comparable with the results above.
+
 ## Repository structure
 
 ```

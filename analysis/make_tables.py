@@ -21,6 +21,15 @@ import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "paper_tables")
+# result folders; `--variant corrected` switches to the runs made with --corrections (CORRECTIONS.md)
+MAIN, ABL, COST = "outcomes_fixed", "outcomes_ablation", "outcomes_cost"
+
+
+def use_variant(variant):
+    global OUT, MAIN, ABL, COST
+    if variant == "corrected":
+        OUT = os.path.join(ROOT, "paper_tables_corrected")
+        MAIN, ABL, COST = "outcomes_corrected", "outcomes_ablation_corrected", "outcomes_cost_corrected"
 DATASETS = ["sparkov", "ibm"]
 STRATS = ["multi_relation", "hybrid", "intra_group"]
 SNAME = {"multi_relation": "Multi-relation", "hybrid": "Hybrid structural-similarity",
@@ -64,8 +73,8 @@ def save(name, df):
     print(df.to_string(index=False))
 
 
-def runs(d, root="outcomes_fixed"):
-    r = read(root, d, "runs.csv")
+def runs(d, root=None):
+    r = read(root or MAIN, d, "runs.csv")
     if r is not None and "seed" in r:
         r = r[r.seed == 42]
     return r
@@ -76,7 +85,7 @@ def table1():
     for d in DATASETS:
         r = runs(d)
         if r is None:
-            print(f"Table 1: outcomes_fixed/{d}/runs.csv missing; skipped"); return
+            print(f"Table 1: {MAIN}/{d}/runs.csv missing; skipped"); return
         b = r[(r.model == "baseline") & (r.strategy == "multi_relation")].iloc[0]
         rows.append([f"{DNAME[d]} (Amiri and Jaf 2026a)", *PUBLISHED[d]])
         rows.append([f"{DNAME[d]}, this study", *[round(b[c], 3) for c in ("f1", "prec", "rec", "auc", "ap")]])
@@ -85,7 +94,7 @@ def table1():
 
 def table2_3():
     for d, name in (("sparkov", "Table_2"), ("ibm", "Table_3")):
-        r, c = runs(d), read("outcomes_fixed", d, "cluster_ci.csv")
+        r, c = runs(d), read(MAIN, d, "cluster_ci.csv")
         if r is None or c is None:
             print(f"{name}: run analysis/cluster_bootstrap.py --dataset {d} first; skipped"); continue
         rows = []
@@ -104,9 +113,9 @@ def table2_3():
 def table4():
     cols, out = {}, None
     for d in DATASETS:
-        p = read("outcomes_fixed", d, "cluster_paired.csv")
+        p = read(MAIN, d, "cluster_paired.csv")
         if p is None:
-            print(f"Table 4: outcomes_fixed/{d}/cluster_paired.csv missing; skipped"); return
+            print(f"Table 4: {MAIN}/{d}/cluster_paired.csv missing; skipped"); return
         for m in ("seq", "par"):
             v = []
             for s in STRATS:
@@ -120,7 +129,7 @@ def table4():
 def table5():
     rows = {}
     for d in DATASETS:
-        g = read("outcomes_fixed", d, "burst_groups_72h.csv")
+        g = read(MAIN, d, "burst_groups_72h.csv")
         if g is None:
             print(f"Table 5: run analysis/burst_stratification.py --dataset {d} first; skipped"); return
         for _, x in g[g.group.isin(["first_fraud_on_card", "in_burst", "repeat_after_gap"])].iterrows():
@@ -138,7 +147,7 @@ def table5():
 def table6():
     rows = []
     for d in DATASETS:
-        p = read("outcomes_fixed", d, "burst_paired_72h_cardholder.csv")
+        p = read(MAIN, d, "burst_paired_72h_cardholder.csv")
         if p is None:
             print(f"Table 6: run burst_stratification.py --dataset {d} --cluster cardholder first; skipped"); return
         for s in STRATS:
@@ -160,7 +169,7 @@ def table7():
     for arch, name, abl, m in spec:
         row = [arch, name]
         for d, strats in (("sparkov", STRATS), ("ibm", STRATS)):
-            v = read("outcomes_ablation", abl, d, "variant_vs_main.csv")
+            v = read(ABL, abl, d, "variant_vs_main.csv")
             for s in strats:
                 s2 = "none" if m == "lstm_only" else s
                 x = None if v is None else v[(v.model == m) & (v.strategy == s2)]
@@ -176,9 +185,9 @@ def table7():
 def table_a1():
     rows = []
     for d in DATASETS:
-        g = read("outcomes_cost", d, "graph_stats.csv")
+        g = read(COST, d, "graph_stats.csv")
         if g is None:
-            print(f"Table A1: outcomes_cost/{d}/graph_stats.csv missing; skipped"); return
+            print(f"Table A1: {COST}/{d}/graph_stats.csv missing; skipped"); return
         for s in STRATS:
             t = g[(g.graph == "test") & (g.strategy == s)]
             und = ((t.n_edges_directed - t.n_self_loops) / 2).mean()
@@ -191,9 +200,9 @@ def table_a1():
 def table_a2():
     rows = []
     for d in DATASETS:
-        r = runs(d, "outcomes_cost")
+        r = runs(d, COST)
         if r is None:
-            print(f"Table A2: outcomes_cost/{d}/runs.csv missing; skipped"); return
+            print(f"Table A2: {COST}/{d}/runs.csv missing; skipped"); return
         for m in ("baseline", "seq", "par", "lstm_only"):
             x = r[(r.model == m) & (r.strategy.isin(["multi_relation", "none"]))].iloc[0]
             rows.append([DNAME[d], MNAME[m].split(" (")[0], int(x.n_params), round(x.train_minutes, 1),
@@ -203,6 +212,10 @@ def table_a2():
 
 
 if __name__ == "__main__":
+    import argparse
+    _ap = argparse.ArgumentParser()
+    _ap.add_argument("--variant", default="original", choices=["original", "corrected"])
+    use_variant(_ap.parse_args().variant)
     pd.set_option("display.width", 250)
     for f in (table1, table2_3, table4, table5, table6, table7, table_a1, table_a2):
         f()
